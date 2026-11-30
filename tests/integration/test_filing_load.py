@@ -272,7 +272,7 @@ async def test_failure_count_drains_and_error_is_visible_by_id(store, monkeypatc
 
 
 @pytest.mark.parametrize("committed", [True, False])
-async def test_removal_in_filing_is_gone_when_committed_or_explained_missing(
+async def test_removal_in_filing_is_gone_when_committed_or_left_missing(
     store, monkeypatch, committed
 ):
     git(store.notes_root, "init", "-q")
@@ -301,13 +301,9 @@ async def test_removal_in_filing_is_gone_when_committed_or_explained_missing(
     else:
         row = (await store.list_notes(NoteQuery(state="missing"))).items[0]
         assert row.id == note.id
-        assert "vanished between filing paths" in row.state_reason
-        assert row.content_hash in row.state_reason
-        assert any(p.kind == "missing" and p.note_id == row.id for p in await store.get_problems())
+        assert "vanished between filing paths" not in row.state_reason
         assert (await reconcile_once(store))["missing"] == 0
-        assert (await store.list_notes(NoteQuery(state="missing"))).items[0].state_reason == (
-            row.state_reason
-        )
+        assert (await store.list_notes(NoteQuery(state="missing"))).items[0].id == note.id
     assert (await store.get_status()).counters.filing_failures == 0
 
 

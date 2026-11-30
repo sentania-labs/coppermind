@@ -440,7 +440,9 @@ only note the mirror knows: when Git records its removal it is removed, that
 being a person deleting the one note they have.
 
 The one missing note left for its owner is one that vanished while Coppermind
-was filing it (`state_reason` starts `File vanished between filing paths`).
+was filing it, its filing journal still unfinished (`state_reason` starts `File
+vanished between filing paths`). A note filed earlier and deleted since is not one
+of them: it goes by the rules above, without a card.
 Coppermind cannot tell a deletion from a move of its own that went wrong, and
 the filing journal may hold the only bytes left, so lasting absence never
 removes it. Admin lists it under Notes with It is gone on purpose, and with

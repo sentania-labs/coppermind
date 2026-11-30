@@ -288,8 +288,7 @@ async def test_cards_an_earlier_release_left_clear_by_themselves_after_an_upgrad
     assert await states(store) == {"Kept": "ok"}
 
 
-async def filed_then_vanished(store: LocalStore):
-    """A reviewed note whose file disappears while the copy filing took is still held."""
+async def file_one(store: LocalStore):
     await notes(store, "Kept")
     note = await store.create_note(
         CreateNote(
@@ -298,10 +297,37 @@ async def filed_then_vanished(store: LocalStore):
         )
     )
     assert (await filing.file_reviewed(store))["filed"] == 1
-    path = (await store.get_note(note.id)).path
+    return note, (await store.get_note(note.id)).path
+
+
+async def filed_then_vanished(store: LocalStore):
+    """A note whose file disappears while filing still has it part way: its journal says so."""
+    note, path = await file_one(store)
+    journal = store.control.store.state_dir / "filing" / f"{note.id}.json"
+    plan = json.loads(journal.read_text())
+    assert plan["copies"]
+    journal.write_text(json.dumps({**plan, "complete": False}))
     (store.notes_root / path).unlink()
     await reconcile_once(store)
     return note, path
+
+
+async def test_a_note_deleted_after_it_was_filed_goes_without_asking_its_owner(
+    store: LocalStore,
+):
+    note, path = await file_one(store)
+    (store.notes_root / path).unlink()
+    await reconcile_once(store)
+
+    assert await cards(store) == []
+    detail = await store.admin.act("note", {"id": note.id})
+    assert detail["asks"] is False
+    row = (await store.list_notes(NoteQuery(state="missing"))).items[0]
+    assert not (row.state_reason or "").startswith(filing.VANISHED)
+    await time_passes(store)
+
+    assert (await reconcile_once(store))["deleted"] == 1
+    assert await states(store) == {"Kept": "ok"}
 
 
 async def test_a_note_that_vanished_while_being_filed_is_the_one_its_owner_is_asked_about(

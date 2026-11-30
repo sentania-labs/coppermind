@@ -845,11 +845,11 @@ destination or a returned identity. Confirmation is recorded under
 request, reconcile and inspect the note before retrying; an already returned
 note is never overwritten.
 
-A note that vanished while filing was moving it keeps `missing` with a
+A note that vanished while filing was moving it (its journal unfinished) keeps `missing` with a
 `state_reason` naming the last known hash, and lasting absence never removes
 it. It is the one missing note Admin lists for its owner, to bring back when a
 verified copy is held or to say is gone on purpose; saying so removes it on the
-next scan.
+next scan. A note whose filing finished is removed like any other.
 Git lookups use bounded object batches and cache only requested absent
 identities per HEAD and schema identity key, not one history process per note.
 Traversal errors fail the scan instead of silently turning inaccessible
