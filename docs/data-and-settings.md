@@ -419,9 +419,11 @@ removed by the first of these that holds:
 - It has stayed absent for 15 minutes on complete scans. This covers what Git
   cannot speak for: a note made and deleted between two snapshots, one moved
   before it was deleted, one in a folder kept out of history, and every note
-  while Git history is off or unreadable. For those 15 minutes no note may have
-  come back from `missing`, and the store must have been running, because
-  notes returning are a notes filesystem still being delivered.
+  while Git history is off or unreadable. For those 15 minutes every scan must
+  have been complete, no note may have come back from `missing`, and the store
+  must have been running: a scan that deferred a file or failed, or a note
+  returning, is a notes filesystem still being delivered or not being watched,
+  and starts the 15 minutes again.
 - Its owner said in Admin that it is gone on purpose. That is taken at the
   next complete scan that still finds the file absent, with no further test.
 

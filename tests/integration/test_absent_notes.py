@@ -15,6 +15,7 @@ import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 import sqlalchemy as sa
 from coppermind_store import filing
 from coppermind_store.admin_notes import GONE
@@ -22,7 +23,7 @@ from coppermind_store.notes import LocalStore
 from coppermind_store.reconciler import ABSENCE_CONFIRMED_AFTER, reconcile_once
 
 from coppermind.db.models import Note
-from coppermind.store_protocol import CreateNote, NoteQuery
+from coppermind.store_protocol import CreateNote, NoteQuery, NotesFilesystemUnavailable
 from tests.integration.test_delete_once import commit, git
 
 LONG_ENOUGH = ABSENCE_CONFIRMED_AFTER + timedelta(minutes=1)
@@ -260,6 +261,52 @@ async def test_an_incomplete_scan_removes_nothing(store: LocalStore):
     assert counts["deferred"] == 1
     assert counts["deleted"] == 0
     assert (await states(store))["Gone"] == "missing"
+
+
+async def test_a_deferred_scan_starts_the_wait_over(store: LocalStore):
+    """A note already absent long enough is not removed by the first complete scan after it.
+
+    A scan that deferred a file was watching a notes filesystem still being delivered, so
+    it cannot count towards the unbroken watch that lasting absence needs.
+    """
+    _, doomed = await notes(store, "Kept", "Gone")
+    (store.notes_root / doomed.path).unlink()
+    await reconcile_once(store)
+    await time_passes(store)
+    arriving = store.notes_root / "Arriving.md"
+    arriving.write_text("Still being written.\n")
+    assert (await reconcile_once(store, quiet_period_s=3600))["deferred"] == 1
+    arriving.unlink()
+
+    complete = await reconcile_once(store)
+
+    assert (complete["deferred"], complete["deleted"]) == (0, 0)
+    assert (await states(store))["Gone"] == "missing"
+    # Watched without a break for the whole wait, the same note is then removed.
+    await time_passes(store)
+    assert (await reconcile_once(store))["deleted"] == 1
+    assert await states(store) == {"Kept": "ok"}
+
+
+async def test_a_failed_scan_starts_the_wait_over(store: LocalStore):
+    """The notes filesystem went away for a pass: what was seen before it proves nothing now."""
+    _, doomed = await notes(store, "Kept", "Gone")
+    (store.notes_root / doomed.path).unlink()
+    await reconcile_once(store)
+    await time_passes(store)
+    elsewhere = store.notes_root.with_name("notes-unmounted")
+    store.notes_root.rename(elsewhere)
+    with pytest.raises(NotesFilesystemUnavailable):
+        await reconcile_once(store)
+    elsewhere.rename(store.notes_root)
+
+    complete = await reconcile_once(store)
+
+    assert (complete["deferred"], complete["deleted"]) == (0, 0)
+    assert (await states(store))["Gone"] == "missing"
+    await time_passes(store)
+    assert (await reconcile_once(store))["deleted"] == 1
+    assert await states(store) == {"Kept": "ok"}
 
 
 async def test_notes_still_coming_back_hold_the_absent_ones(store: LocalStore):

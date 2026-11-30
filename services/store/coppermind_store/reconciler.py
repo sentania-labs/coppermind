@@ -425,6 +425,10 @@ async def reconcile_once(
                 unidentified=unidentified,
                 locked=True,
             )
+    # A pass that fails part way never reaches the line that clears this, so the next one
+    # knows the watch over the notes filesystem was interrupted.
+    interrupted: bool = getattr(store, "_absence_pass_unfinished", False)
+    store._absence_pass_unfinished = True
     await reconcile_rejections(store.control.store.state_dir, store.session_factory)
     remembered = {} if unidentified is None else unidentified
     scan_started = datetime.now(tz=UTC)
@@ -544,7 +548,9 @@ async def reconcile_once(
         )
     pending = sorted(set(observations) | absent)
     said_gone = set(store.context.read(SAID_GONE, [])) if by_id else set()
-    trust = _absence_trust(store, scan, by_id, observations, absent, scan_started)
+    trust = _absence_trust(
+        store, scan, by_id, observations, absent, scan_started, interrupted=interrupted
+    )
 
     counts = {
         "adopted": adopted,
@@ -701,6 +707,7 @@ async def reconcile_once(
                         counts["changed"] += 1
     except (SQLAlchemyError, OSError) as exc:
         raise MetadataUnavailable(str(exc)) from exc
+    store._absence_pass_unfinished = False
     if not scan.deferred:
         store._last_scan_started = scan_started
     taken: set[str] = set()
@@ -765,10 +772,11 @@ class _AbsenceTrust:
     def absence(self, since: datetime, now: datetime) -> bool:
         """Whether lasting absence alone, without Git's record, may stand as a deletion.
 
-        The note has been absent for `ABSENCE_CONFIRMED_AFTER`, and for that long the
-        notes filesystem has looked whole on every pass, no note has come back from
-        missing, and this process has been running. Notes returning are a notes
-        filesystem still being delivered, and one still absent may only be next in line.
+        The note has been absent for `ABSENCE_CONFIRMED_AFTER`, and for that long every
+        pass has been complete, the notes filesystem has had its witness, no note has
+        come back from missing, and this process has been running. Notes returning, or a
+        file still settling, are a notes filesystem still being delivered, and a note
+        still absent may only be next in line.
         """
         return (
             self._vouched(since)
@@ -784,8 +792,18 @@ def _absence_trust(
     observations: dict[str, Observation],
     absent: set[str],
     scan_started: datetime,
+    *,
+    interrupted: bool = False,
 ) -> _AbsenceTrust:
-    """Work out what this pass may conclude from absence, and keep the quiet clock."""
+    """Work out what this pass may conclude from absence, and keep the quiet clock.
+
+    The quiet clock counts unbroken watching: complete passes, one after another, in
+    which the notes filesystem had a witness and no note came back. A pass that deferred
+    a file saw a notes filesystem still being delivered and judged no absence at all, and
+    a pass that failed (`interrupted`) saw nothing, so either starts the clock again.
+    Otherwise a note already past its own wait would be removed by the first complete
+    pass after the gap, on the strength of a watch that was never kept.
+    """
     on_disk = [
         entry.first_seen_at
         for note_id in scan.seen
@@ -801,7 +819,8 @@ def _absence_trust(
     # arrivals remain, which is what an emptied volume looks like.
     emptied = bool(absent) and (oldest_on_disk is None or oldest_on_disk > max(since))
     quiet_since: datetime = getattr(store, "_absence_quiet_since", None) or scan_started
-    if emptied or any(by_id[note_id].state == "missing" for note_id in observations):
+    came_back = any(by_id[note_id].state == "missing" for note_id in observations)
+    if interrupted or scan.deferred or emptied or came_back:
         quiet_since = scan_started
     store._absence_quiet_since = quiet_since
     if not scan.deferred:
