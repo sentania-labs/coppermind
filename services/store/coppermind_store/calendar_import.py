@@ -448,10 +448,17 @@ def differences(event: CalendarEvent, previous: CalendarEvent) -> list[Differenc
                     label=label,
                     stored=stored_shown,
                     incoming=incoming_shown,
-                    kind="time" if label in {"start time", "end time"} else "text",
+                    kind="time"
+                    if label in {"start time", "end time"}
+                    and not _lasting(incoming_shown, stored_shown)
+                    else "text",
                 )
             )
     return found
+
+
+def _lasting(*shown: str) -> bool:
+    return any(value.startswith("after ") for value in shown)
 
 
 def _text(value: Any) -> str:
@@ -512,7 +519,8 @@ def _facts(event: CalendarEvent) -> dict[str, tuple[Any, str]]:
     # The repeating pattern is what recurrence lookup expands, so its named zone, its
     # extra and removed dates all count; a one-off meeting has none of these.
     pattern = (rule, values("RDATE"), values("EXDATE"), zone if rule else "")
-    duration = str(component.get("DURATION", "")) if not event.end else ""
+    length = component.get("DURATION")
+    duration = str(length.dt) if length is not None and not event.end else ""
     end = _instant(event.end) if event.end else (f"after {duration}" if duration else "")
     status = "cancelled" if event.cancelled else _text(component.get("STATUS", "")).lower()
     organizer = next((p for p in event.people if p.role == "organizer"), None)

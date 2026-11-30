@@ -248,6 +248,25 @@ def test_an_identical_reimport_raises_nothing():
     assert [p.source_id for p in merged[stored.identity].provenance] == ["2026-11-03", "2026-11-17"]
 
 
+@pytest.mark.parametrize(
+    ("was", "now", "shown"),
+    [
+        ("DURATION:PT1H", "DURATION:PT2H", ("after 1:00:00", "after 2:00:00")),
+        ("DTEND:20261014T150000Z", "DURATION:PT2H", ("2026-10-14T15:00:00+00:00", "after 2:00:00")),
+    ],
+)
+def test_an_end_given_as_a_length_is_shown_in_plain_words(was, now, shown):
+    base = body(DTEND="", DTSTART="DTSTART:20261014T140000Z")
+    stored = meeting(base.replace("SEQUENCE:0", f"SEQUENCE:0\r\n{was}"))
+    incoming = meeting(base.replace("SEQUENCE:0", f"SEQUENCE:0\r\n{now}"))
+
+    found = differences(incoming, stored)
+
+    assert [item.label for item in found] == ["end time"]
+    assert (found[0].stored, found[0].incoming) == shown
+    assert found[0].kind == "text"
+
+
 def test_several_real_differences_are_all_named():
     stored = meeting()
     incoming = meeting(body(SUMMARY="SUMMARY:Planning II", LOCATION="LOCATION:Room 9"))
