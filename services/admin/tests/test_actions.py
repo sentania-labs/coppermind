@@ -942,6 +942,41 @@ def test_a_time_zone_saved_from_a_fresh_form_is_kept(admin):
     assert read_settings(control).general.timezone == "America/Denver"
 
 
+def test_the_owners_email_domains_are_saved_cleaned_and_shown_again(admin):
+    client, wiring, _ = admin
+    control = StateStore(wiring.state_dir)
+    page = client.get("/admin/settings/domains").text
+    sent = {
+        "work": "Corp.Example, @sub.corp.example\nCORP.example",
+        "personal": "home.example",
+        "rev": hidden_value(page, "rev"),
+        "csrf": hidden_value(page, "csrf"),
+    }
+    done = client.post("/admin/settings/domains", data=sent, follow_redirects=False)
+    assert done.status_code == 303
+    general = read_settings(control).general
+    assert general.work_domains == ["corp.example", "sub.corp.example"]
+    assert general.personal_domains == ["home.example"]
+    shown = client.get("/admin/settings/domains").text
+    assert "corp.example, sub.corp.example" in shown and "home.example" in shown
+
+
+def test_something_that_is_not_a_domain_is_refused_in_a_plain_sentence(admin):
+    client, wiring, _ = admin
+    control = StateStore(wiring.state_dir)
+    page = client.get("/admin/settings/domains").text
+    sent = {
+        "work": "corp.example, not a domain!",
+        "personal": "",
+        "rev": hidden_value(page, "rev"),
+        "csrf": hidden_value(page, "csrf"),
+    }
+    done = client.post("/admin/settings/domains", data=sent)
+    assert done.status_code == 422
+    assert "Use domain names like example.com" in done.text
+    assert read_settings(control).general.work_domains == []
+
+
 def test_a_property_saved_from_a_stale_form_does_not_overwrite_the_newer_change(admin):
     client, wiring, _ = admin
     control = StateStore(wiring.state_dir)

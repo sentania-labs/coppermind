@@ -23,6 +23,7 @@ SYSTEM_WORDS = ("Needs attention", "Nothing needs you", "needs you", "Everything
 ADVANCED = [
     "/admin/settings/signin",
     "/admin/settings/timezone",
+    "/admin/settings/domains",
     "/admin/settings/folders",
     "/admin/notes/leave-alone",
     "/admin/settings/properties",
@@ -89,6 +90,7 @@ def test_the_menu_is_two_entries_on_every_page(admin, path):
         ("/admin/advanced", "Advanced"),
         ("/admin/people", "Advanced"),
         ("/admin/settings/timezone", "Advanced"),
+        ("/admin/settings/domains", "Advanced"),
         ("/admin/transcription/writeup", "Advanced"),
     ],
 )

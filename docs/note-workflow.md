@@ -110,7 +110,32 @@ naming both dates. Saving `date` from the Obsidian plugin removes the legacy `ti
 
 `account` is a list of customer names. A plain string is read as a one-item list.
 Neither `context` nor `account` holds a note back: a reviewed note with no context, or
-with `context: external` and no account, files all the same. A reference note that
+with `context: external` and no account, files all the same.
+
+### Context
+
+`context` says whether a note is `internal`, `external` or `personal`. Coppermind fills it
+in when it writes a recording's note, when the note is written up again, and when the owner
+picks a different meeting, from who is there. It looks at the email address of everyone
+on the matched meeting's invitation, and of every attendee the note lists who is a known
+person with an address, and compares each with the owner's own domains: the work domains
+and the personal domains in Admin, under Advanced, "Your email domains".
+
+| Who is there | Context |
+|---|---|
+| anyone outside the owner's domains | `external` |
+| everyone on the work domains, or on work and personal domains together | `internal` |
+| only on the personal domains | `personal` |
+| the note's type is `personal` | `personal`, whoever is there |
+| nobody with an address, or no domains set | nothing is written: the note keeps what it says, or has none |
+
+An account does not decide it: a customer note without an invitation to read has no
+context until the owner sets one, and `external` with no account is a normal note. A person
+with several addresses counts on the owner's side when any of them is on the owner's
+domains. Calendar rooms are ignored. The owner's own value is never overwritten: Coppermind
+refreshes only a context it wrote itself and the owner has not changed or cleared. Notes
+Coppermind wrote while it wrote no context get one once, as soon as the owner has saved
+their domains, and nothing else in them changes. A reference note that
 applies to several customers lists them all, and a note found by any one of them.
 
 Marking a note reviewed always files it. Once the file has stopped changing, the note

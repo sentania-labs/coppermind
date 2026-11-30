@@ -787,8 +787,12 @@ OLD_CONTEXT_KEY = KeyDefinition(
 def _context_key(*, default: str | None, work_only: bool, wording: str) -> KeyDefinition:
     """One form of the context key: what releases shipped, and what ships now."""
     external = "A work note about a customer."
+    personal = "Kept so older notes still read. A personal note is type personal."
     if wording == "earlier":
         external += " It needs an account."
+    if wording == "worked-out":
+        external = "A note about a customer or an outside company."
+        personal = "A personal note: its type is personal."
     return KeyDefinition(
         name="context",
         kind="enum",
@@ -798,7 +802,7 @@ def _context_key(*, default: str | None, work_only: bool, wording: str) -> KeyDe
         vocabulary_meanings={
             "internal": "A work note about your own organisation.",
             "external": external,
-            "personal": "Kept so older notes still read. A personal note is type personal.",
+            "personal": personal,
         },
         required_when="type" if work_only else None,
         required_when_values=["work"] if work_only else [],
@@ -816,16 +820,22 @@ def _context_key(*, default: str | None, work_only: bool, wording: str) -> KeyDe
                 "writes it now: an account means a customer meeting. It does not decide where "
                 "a note files."
             ),
+            "worked-out": (
+                "Whether a note is internal, external (about a customer or an outside company) "
+                "or personal. Coppermind works it out when it writes a note and never changes "
+                "what you set. It does not decide where a note files."
+            ),
         }[wording],
     )
 
 
 def context_key_definition() -> KeyDefinition:
-    """Context is read from older notes and never written: an account means a customer meeting.
+    """Context says whether a note is internal, external or personal.
 
-    It stays declared so a note that carries it still validates. It has no default, so a note
-    is not given one, and nothing about it holds a note back or decides where it files."""
-    return _context_key(default=None, work_only=False, wording="unwritten")
+    It has no default: Coppermind works the value out for each note it writes (an account or an
+    outside attendee makes it external) and never gives a note a blind one. Nothing about it
+    holds a note back or decides where it files."""
+    return _context_key(default=None, work_only=False, wording="worked-out")
 
 
 # The shipped forms of the context key from before it stopped being written, so a saved
@@ -834,6 +844,8 @@ WORK_ONLY_CONTEXT_KEY = _context_key(default="internal", work_only=True, wording
 EARLIER_CONTEXT_KEYS = (
     WORK_ONLY_CONTEXT_KEY,
     _context_key(default="internal", work_only=False, wording="filing"),
+    # The release that stopped writing it, which is the form an install saved since.
+    _context_key(default=None, work_only=False, wording="unwritten"),
 )
 
 

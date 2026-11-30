@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from coppermind.db.models import Note
 from coppermind.naming import sanitize_folder
 from coppermind.schema import FrontmatterSchema, field_suggestion_changes
-from coppermind.store_protocol import ReplaceNote
+from coppermind.store_protocol import PatchFrontmatter, ReplaceNote
 from coppermind_store.dossier_context import blank
 
 log = logging.getLogger("coppermind.store.filled_in")
@@ -89,6 +89,100 @@ def attendees(context: Any, saved: dict[str, Any]) -> list[str]:
     return found
 
 
+def event_of(saved: dict[str, Any]) -> dict[str, Any] | None:
+    """The calendar meeting a write-up matched, as the write-up saved it."""
+    event = (saved.get("calendar") or {}).get("event")
+    return event if isinstance(event, dict) and event else None
+
+
+def _address(who: dict[str, Any]) -> str:
+    raw = str(who.get("address") or "").strip()
+    address = raw.partition(":")[2].strip() if raw.lower().startswith("mailto:") else raw
+    return address if "@" in address else ""
+
+
+def _domain(address: str) -> str:
+    return address.rpartition("@")[2].strip().lower() if "@" in address else ""
+
+
+def _class_of(domains: set[str], work: set[str], personal: set[str]) -> str:
+    """Where a person stands: `work` or `personal` when any of their addresses is on one of the
+    owner's own domains (work first), `outside` when they have addresses and none is, and ``
+    when nothing is known about them."""
+    if not domains:
+        return ""
+    if domains & work:
+        return "work"
+    if domains & personal:
+        return "personal"
+    return "outside"
+
+
+def _known_person(people: list[Any], value: str) -> Any:
+    """The person a note's attendee entry names: their page link, or a name only one has."""
+    link = value.strip().removeprefix("[[").removesuffix("]]").partition("|")[0]
+    for person in people:
+        if person.path and person.path.removesuffix(".md") == link:
+            return person
+    named = [person for person in people if person.name == value.strip()]
+    return named[0] if len(named) == 1 else None
+
+
+def who_is_there(
+    context: Any, frontmatter: dict[str, Any], event: dict[str, Any] | None
+) -> set[str]:
+    """Which kinds of people a note involves, by email domain against the owner's own domains
+    (the work and personal lists in settings): `work`, `personal` and `outside`.
+
+    The people are everyone on the matched meeting's invitation, by the address it gives, and
+    everyone the note lists as an attendee who is a known person with an address. A person with
+    no address, a name nobody has an address for and a calendar room say nothing."""
+    general = context.store.control.settings().general
+    work, personal = set(general.work_domains), set(general.personal_domains)
+    found: set[str] = set()
+
+    def add(domains: set[str]) -> None:
+        if kind := _class_of(domains, work, personal):
+            found.add(kind)
+
+    for who in (event or {}).get("people") or []:
+        domain = _domain(_address(who)) if isinstance(who, dict) else ""
+        if domain and not domain.endswith("calendar.google.com"):
+            add({domain})
+    field = context.config().assignments["enrichment"].attendees_field or "attendees"
+    listed = frontmatter.get(field)
+    people = _entities(context)
+    for value in listed if isinstance(listed, list) else []:
+        person = _known_person(people, value) if isinstance(value, str) else None
+        if person is not None:
+            add({d for a in person.emails if (d := _domain(a))})
+    return found
+
+
+def worked_out(
+    context: Any, frontmatter: dict[str, Any], event: dict[str, Any] | None
+) -> str | None:
+    """What a note's context is, or None when nothing says.
+
+    A personal note (its type is personal) is personal. Otherwise it is by who is there, against
+    the owner's own domains: anyone outside them makes the note external; everyone on the work
+    domains, or on work and personal domains together, is internal; only personal domains is
+    personal. With no domains set, or no one on the note or its meeting with an address, nothing
+    says, and the note keeps what it has or has none."""
+    schema = context.store.control.schema()
+    if frontmatter.get(schema.role("type_key")) == "personal":
+        return "personal"
+    general = context.store.control.settings().general
+    if not (general.work_domains or general.personal_domains):
+        return None
+    kinds = who_is_there(context, frontmatter, event)
+    if not kinds:
+        return None
+    if "outside" in kinds:
+        return "external"
+    return "internal" if "work" in kinds else "personal"
+
+
 def answers(context: Any, saved: dict[str, Any]) -> dict[str, Any]:
     """The values for the note's properties from a write-up, by the property's own name. Only
     properties the note schema has are named."""
@@ -136,10 +230,17 @@ def untouched(schema: FrontmatterSchema, key: str, current: Any, filled: dict[st
 
 
 def fill(
-    context: Any, frontmatter: dict[str, Any], found: dict[str, Any], filled: dict[str, Any]
+    context: Any,
+    frontmatter: dict[str, Any],
+    found: dict[str, Any],
+    filled: dict[str, Any],
+    event: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The properties to write: each answer whose place is untouched, and that the note's
-    schema accepts. Nothing the owner typed or changed is in it."""
+    schema accepts. Nothing the owner typed or changed is in it.
+
+    `event` is the meeting the note matched. With the other answers in place, the note's context
+    is worked out from the note as it will stand and goes in under the same rule."""
     schema = context.store.control.schema()
     changes: dict[str, Any] = {}
     # A note that is only being made has not been given the values the schema gives every note
@@ -159,6 +260,14 @@ def fill(
         if (set(schema.invalid_keys(probe)) - refused) or schema.tag_problems(probe, frontmatter):
             continue
         changes[key] = value
+    context_key = schema.role("context_key")
+    if context_key in {k.name for k in schema.keys}:
+        value = worked_out(context, {**frontmatter, **changes}, event)
+        current = frontmatter.get(context_key)
+        if value and current != value and untouched(schema, context_key, current, filled):
+            probe = {**given, **frontmatter, **changes, context_key: value}
+            if not (set(schema.invalid_keys(probe)) - refused):
+                changes[context_key] = value
     return changes
 
 
@@ -190,6 +299,66 @@ async def keep_job_current(context: Any, before: Any, after: Any) -> None:
             job.note_hash = after.content_hash
             job.evidence_hash = await context.note_evidence_hash(after)
             context.save_job(job)
+
+
+CONTEXT_FILLED = "context-filled-in"
+
+
+async def add_missing_context(context: Any) -> int:
+    """Once, give the notes Coppermind wrote while it wrote no context a context, by the same
+    rule as any other note, and touch nothing else in them. A note that has a context keeps it
+    whatever it says. It waits until the owner has set their own domains in Admin: until then
+    nothing could be said, and the one pass is not spent. Returns how many notes got one."""
+    if context.read(CONTEXT_FILLED, None) is not None:
+        return 0
+    general = context.store.control.settings().general
+    if not (general.work_domains or general.personal_domains):
+        return 0
+    schema = context.store.control.schema()
+    key = schema.role("context_key")
+    added = 0
+    async with context.lock:
+        jobs = [
+            job
+            for job in context.recordings.jobs()
+            if job.note_id and job.source_id and job.generation_mode == "markdown-v1"
+        ]
+    for job in jobs:
+        try:
+            note = await context.store.get_note(job.note_id)
+            if not blank(note.frontmatter.get(key)):
+                continue
+            event = event_of(context.read("recording-writeups/" + job.id, {}))
+            if event is None:
+                event = await _meeting_of(context, note)
+            kept = recorded(context, note.id)
+            changes = fill(context, note.frontmatter, {}, kept, event)
+            if set(changes) != {key}:
+                continue
+            await context.store.patch_frontmatter(
+                note.id, PatchFrontmatter(set=changes), if_match=note.content_hash
+            )
+            after = await context.store.get_note(note.id)
+            remember(context, note.id, after.frontmatter, [key])
+            await keep_job_current(context, note, after)
+            added += 1
+        except Exception:  # noqa: BLE001
+            log.exception("the note %s could not be given a context", job.note_id)
+    context.write(CONTEXT_FILLED, {"at": datetime.now(UTC).isoformat(), "notes": added})
+    return added
+
+
+async def _meeting_of(context: Any, note: Any) -> dict[str, Any] | None:
+    """The calendar meeting a note names, when the calendar can say."""
+    assignment = context.config().assignments["enrichment"]
+    named = note.frontmatter.get(assignment.event_key(note.frontmatter))
+    if not named or not isinstance(named, str):
+        return None
+    try:
+        events = await context.calendar_candidates(note)
+    except Exception:  # noqa: BLE001
+        return None
+    return next((e for e in events if e.get("event_id") == named), None)
 
 
 def set_owned_fields(context: Any) -> None:
@@ -294,7 +463,8 @@ async def _fill_waiting(context: Any, note_id: str, job: Any, written: dict[str,
                 )
                 found.update({k: v for k, v in changes.items() if k not in found})
     kept = recorded(context, note_id)
-    changes = fill(context, note.frontmatter, found, kept)
+    saved = context.read("recording-writeups/" + recording.id, {}) if recording else {}
+    changes = fill(context, note.frontmatter, found, kept, event_of(saved))
     if not changes:
         return 0
     await context.store.replace_note(

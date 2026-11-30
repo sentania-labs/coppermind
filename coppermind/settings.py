@@ -14,8 +14,9 @@ the environment names the file that holds one.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -37,12 +38,48 @@ MIB = 1024 * 1024
 SyncPlan = Literal["standard", "plus"]
 
 
+# A name like example.org: dotted labels of letters, digits and hyphens.
+DOMAIN_NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
+
+
+def clean_domains(items: list[Any]) -> list[str]:
+    """Email domains as written, lowercase and without a leading @, each once. Raises
+    ValueError naming the first that is not a domain."""
+    found: list[str] = []
+    for item in items:
+        domain = str(item).strip().lower().removeprefix("@").rstrip(".")
+        if not DOMAIN_NAME.fullmatch(domain):
+            raise ValueError(f"{str(item).strip()!r} is not an email domain")
+        if domain not in found:
+            found.append(domain)
+    return found
+
+
 class GeneralSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     timezone: str = Field(
         default="America/Chicago", description="Timezone for local dates and scheduled work."
     )
+    work_domains: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Email domains of the owner's own organisation. A note whose people are all on "
+            "these is internal."
+        ),
+    )
+    personal_domains: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Email domains the owner uses for personal mail. A note whose people are only "
+            "on these is personal."
+        ),
+    )
+
+    @field_validator("work_domains", "personal_domains", mode="before")
+    @classmethod
+    def clean_domains(cls, value: object) -> object:
+        return clean_domains(value) if isinstance(value, list) else value
 
     @field_validator("timezone")
     @classmethod

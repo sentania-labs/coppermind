@@ -1,0 +1,124 @@
+"""A note's context is worked out from who is there, against the owner's own email domains, and
+the owner's own value is never touched."""
+
+from __future__ import annotations
+
+from coppermind_store import filled_in
+
+from coppermind import frontmatter as fm
+from coppermind.store_protocol import PatchFrontmatter
+from services.store.tests.test_transcription_call import Service
+from tests.integration.test_filled_in import answering
+from tests.integration.test_recordings import AUDIO
+from tests.integration.test_voices_on_card import TOM, lifecycle, record, reply
+
+# Synthetic domains only: none is a real organisation.
+WORK, PERSONAL = "corp.example", "home.example"
+INTERNAL_MEETING = {
+    "event_id": "evt-in",
+    "people": [
+        {"name": "Me", "address": f"mailto:me@{WORK}"},
+        {"name": "Dana", "address": f"mailto:dana@{WORK}"},
+    ],
+}
+CUSTOMER_MEETING = {
+    "event_id": "evt-out",
+    "people": [
+        {"name": "Me", "address": f"mailto:me@{WORK}"},
+        {"name": "Olive", "address": "mailto:olive@client.example"},
+    ],
+}
+
+
+def set_domains(store, work: list[str], personal: list[str]) -> None:
+    current = store.control.store.read("settings")
+    body = dict(current.body)
+    body.pop("revision", None)
+    body["general"] = {**body["general"], "work_domains": work, "personal_domains": personal}
+    store.control.store.write("settings", body, if_revision=current.revision)
+
+
+def keep_meeting(context, job, event):
+    saved = context.read("recording-writeups/" + job.id, {})
+    context.write("recording-writeups/" + job.id, {**saved, "calendar": {"event": event}})
+
+
+async def properties_on_disk(store, note_id):
+    note = await store.get_note(note_id)
+    return fm.parse((store.notes_root / note.path).read_text())[0]
+
+
+async def test_a_note_is_given_a_context_from_its_meeting_and_the_owner_wins(store):
+    async with Service(reply=reply(TOM)) as service:
+        context = await lifecycle(store, service)
+        answering(context, [])
+        set_domains(store, [WORK], [PERSONAL])
+        job, note = await record(store, context, "plaud/rec-1", AUDIO)
+        assert "context" not in note.frontmatter
+        # Written up again with the meeting it matched: someone from outside is on it.
+        note = await context.review_notes.refill(
+            note, {"suggestions": [], "calendar": {"event": CUSTOMER_MEETING}}
+        )
+        assert note.frontmatter["context"] == "external"
+        assert filled_in.recorded(context, note.id)["context"] == "external"
+        # The owner changes it. Neither another write-up nor a different meeting overwrites it.
+        await store.patch_frontmatter(
+            note.id, PatchFrontmatter(set={"context": "internal"}), note.content_hash
+        )
+        mine = await store.get_note(note.id)
+        again = await context.review_notes.refill(
+            mine, {"suggestions": [], "calendar": {"event": CUSTOMER_MEETING}}
+        )
+        assert again.frontmatter["context"] == "internal"
+        await context.review_notes.refill(
+            again, {"suggestions": [], "calendar": {"event": INTERNAL_MEETING}}
+        )
+        assert (await store.get_note(note.id)).frontmatter["context"] == "internal"
+
+
+async def test_notes_written_without_a_context_get_one_once_and_nothing_else_changes(store):
+    async with Service(reply=reply(TOM)) as service:
+        context = await lifecycle(store, service)
+        answering(context, [])
+        inside, customer, personal, kept, unknown = [
+            await record(store, context, f"plaud/rec-{i}", AUDIO + bytes([i])) for i in range(5)
+        ]
+        keep_meeting(context, inside[0], INTERNAL_MEETING)
+        keep_meeting(context, customer[0], CUSTOMER_MEETING)
+        await store.patch_frontmatter(
+            personal[1].id, PatchFrontmatter(set={"type": "personal"}), personal[1].content_hash
+        )
+        await store.patch_frontmatter(
+            kept[1].id, PatchFrontmatter(set={"context": "internal"}), kept[1].content_hash
+        )
+        keep_meeting(context, kept[0], CUSTOMER_MEETING)
+        before = {
+            n.id: await properties_on_disk(store, n.id)
+            for _, n in (inside, customer, personal, kept, unknown)
+        }
+        bodies = {
+            n.id: (await store.get_note(n.id)).body
+            for _, n in (inside, customer, personal, kept, unknown)
+        }
+
+        # Until the owner has said which domains are theirs, nothing is decided and the one
+        # pass is not spent.
+        assert await filled_in.add_missing_context(context) == 0
+        assert context.read(filled_in.CONTEXT_FILLED, None) is None
+
+        set_domains(store, [WORK], [PERSONAL])
+        assert await filled_in.add_missing_context(context) == 3
+        assert await filled_in.add_missing_context(context) == 0
+
+        for (_, note), expected in zip(
+            (inside, customer, personal, kept, unknown),
+            ("internal", "external", "personal", "internal", None),
+            strict=True,
+        ):
+            after = await properties_on_disk(store, note.id)
+            assert after.get("context") == expected
+            # Nothing else in the note moved: the properties and the text are as they were.
+            assert {k: v for k, v in after.items() if k != "context"} == {
+                k: v for k, v in before[note.id].items() if k != "context"
+            }
+            assert (await store.get_note(note.id)).body == bodies[note.id]
