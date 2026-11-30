@@ -262,6 +262,57 @@ def test_a_name_that_is_only_the_address_is_no_name():
     assert differences(meeting(named), meeting(bare)) == []
 
 
+def test_the_later_received_file_wins_whatever_order_the_files_are_processed_in():
+    declined = body(ATTENDEE=f"{CASEY}\r\n{DANA.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=DECLINED')}")
+    earlier, later = meeting(source="2026-11-03"), meeting(declined, source="2026-11-17")
+
+    def dana(found):
+        return next(p for p in found.people if "dana" in p.address).participation
+
+    # The later file is processed first and the earlier one second: the later one still wins.
+    merged, problems = merge_with_problems({later.identity: later}, [earlier])
+    assert problems == []
+    assert dana(merged[later.identity]) == "DECLINED"
+    assert [p.source_id for p in merged[later.identity].provenance] == ["2026-11-03", "2026-11-17"]
+    # And in the other order the same copy is in use.
+    merged, _ = merge_with_problems({earlier.identity: earlier}, [later])
+    assert dana(merged[earlier.identity]) == "DECLINED"
+
+
+def excluding(zone: str, day: str = "20261021T090000") -> str:
+    return body(DTSTAMP=(f"RRULE:FREQ=WEEKLY\r\nEXDATE;TZID={zone}:{day}"))
+
+
+def test_a_recurrence_date_in_another_zone_is_a_different_date():
+    chicago = meeting(excluding("America/Chicago"))
+    new_york = meeting(excluding("America/New_York"))
+
+    found = differences(new_york, chicago)
+
+    assert [item.label for item in found] == ["repeating pattern"]
+    assert found[0].stored != found[0].incoming
+    _, problems = merge_with_problems({chicago.identity: chicago}, [new_york])
+    assert len(problems) == 1
+
+
+def test_a_recurrence_date_written_in_another_zone_for_the_same_moment_is_the_same():
+    chicago = meeting(excluding("America/Chicago", "20261021T090000"))
+    new_york = meeting(excluding("America/New_York", "20261021T100000"))
+
+    assert differences(new_york, chicago) == []
+
+
+def test_a_name_only_difference_between_the_same_people_is_labelled_for_what_it_is():
+    named = body(ATTENDEE="ATTENDEE;CN=Eli Park:mailto:eli@example.com")
+    bare = body(ATTENDEE="ATTENDEE:mailto:eli@example.com")
+
+    found = differences(meeting(named), meeting(bare))
+
+    assert [item.label for item in found] == ["attendee names"]
+    assert (found[0].stored, found[0].incoming) == ("eli@example.com", "Eli Park (eli@example.com)")
+    assert [item.label for item in differences(meeting(bare), meeting(body()))] == ["attendees"]
+
+
 def test_a_difference_nobody_sees_other_than_a_response_leaves_the_stored_copy_alone():
     stored = meeting(source="2026-11-03")
     incoming = meeting(INVISIBLE["an alarm"], source="2026-11-17")

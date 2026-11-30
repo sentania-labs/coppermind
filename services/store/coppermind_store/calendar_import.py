@@ -369,7 +369,7 @@ def merge_event_into(
                 problems.append(_conflict_problem(event, previous, found))
             return
     winner = event if event.revision > previous.revision else previous
-    if same_revision and _current(event) != _current(previous):
+    if same_revision and _current(event) != _current(previous) and _later(event, previous):
         winner = event
     witnesses = list(previous.provenance)
     for witness in event.provenance:
@@ -446,6 +446,9 @@ def differences(event: CalendarEvent, previous: CalendarEvent) -> list[Differenc
                 # Only the people one copy has and the other lacks, not two long lists.
                 incoming_shown = _shown_people(incoming_key - stored_key)
                 stored_shown = _shown_people(stored_key - incoming_key)
+                if {a for a, _ in incoming_key} == {a for a, _ in stored_key}:
+                    # The same people, written with different names.
+                    label = "attendee names"
             found.append(
                 Difference(
                     label=label,
@@ -489,6 +492,21 @@ CURRENT_PROPERTIES = (
     "X-MICROSOFT-SKYPETEAMSMEETINGURL",
     "X-MICROSOFT-ONLINEMEETINGEXTERNALLINK",
 )
+
+
+def _received(event: CalendarEvent) -> str:
+    """When the newest file that witnessed this copy was received."""
+    return max((witness.imported_at for witness in event.provenance), default="")
+
+
+def _later(event: CalendarEvent, previous: CalendarEvent) -> bool:
+    """Whether the incoming copy comes from a file received no earlier than the stored one.
+
+    Files are processed in no particular order, so the merge order says nothing about
+    which file is newer; the time each file was received does. A copy with no recorded
+    time is taken to be the incoming one.
+    """
+    return not _received(event) or _received(event) >= _received(previous)
 
 
 def _current(event: CalendarEvent) -> dict[str, Any]:
@@ -547,19 +565,39 @@ def _facts(event: CalendarEvent) -> dict[str, tuple[Any, str]]:
             for item in (found if isinstance(found, list) else [found])
         )
 
+    def dates(key: str) -> list[tuple[str, str]]:
+        """Each recurrence date as (the moment it names, as written), zone included.
+
+        The property text alone leaves the TZID parameter out, so two zones would read
+        as one date; the moment is compared instead.
+        """
+        found = component.get(key, [])
+        out = []
+        for item in found if isinstance(found, list) else [found]:
+            for entry in item.dts:
+                value, rest = entry.dt if isinstance(entry.dt, tuple) else (entry.dt, "")
+                shown = f"{value.isoformat()}/{rest}" if rest else value.isoformat()
+                moment = _instant(value.isoformat()) if isinstance(value, datetime) else shown
+                if isinstance(value, datetime) and value.tzinfo is None:
+                    # A zone the file never defined still tells two dates apart.
+                    moment += "@" + str(entry.params.get("TZID", ""))
+                out.append((f"{moment}/{rest}" if rest else moment, shown))
+        return sorted(out)
+
+    extra, removed = dates("RDATE"), dates("EXDATE")
     start = component.get("DTSTART")
     zone = str(start.params.get("TZID", "")) if start is not None else ""
     rule = values("RRULE")
     # The repeating pattern is what recurrence lookup expands, so its named zone, its
     # extra and removed dates all count; a one-off meeting has none of these.
-    pattern = (rule, values("RDATE"), values("EXDATE"), zone if rule else "")
+    pattern = (rule, [k for k, _ in extra], [k for k, _ in removed], zone if rule else "")
     length = component.get("DURATION")
     duration = str(length.dt) if length is not None and not event.end else ""
     end = _instant(event.end) if event.end else (f"after {duration}" if duration else "")
     status = "cancelled" if event.cancelled else _text(component.get("STATUS", "")).lower()
     organizer = next((p for p in event.people if p.role == "organizer"), None)
     attendees = {_who(p) for p in event.people if p.role != "organizer"}
-    shown_rule = "; ".join(rule + values("RDATE") + [f"not on {d}" for d in values("EXDATE")])
+    shown_rule = "; ".join(rule + [d for _, d in extra] + [f"not on {d}" for _, d in removed])
     if rule and zone:
         shown_rule = f"{shown_rule} ({zone})"
     return {

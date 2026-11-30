@@ -73,3 +73,24 @@ def test_an_attendee_difference_says_who_only_one_file_has(admin):
     assert "Invited only in this file" in text
     assert "<mark>Eli (eli@example.com)</mark>" in text
     assert "<mark><i>nothing</i></mark>" in text
+
+
+def test_a_name_only_difference_is_not_called_an_invitation(admin):
+    text = page(
+        admin,
+        conflict(
+            differs="attendee names",
+            differences=[
+                {
+                    "label": "attendee names",
+                    "stored": "eli@example.com",
+                    "incoming": "Eli Park (eli@example.com)",
+                    "kind": "text",
+                }
+            ],
+        ),
+    )
+
+    assert "Attendee names" in text
+    assert "Invited only in this file" not in text
+    assert "<mark>Eli Park (eli@example.com)</mark>" in text
