@@ -166,6 +166,8 @@ def same_evidence(left: dict[str, Any], right: dict[str, Any]) -> bool:
 
 
 NOTE_QUIET_PERIOD = timedelta(seconds=60)
+# Bumped when what counts as the same calendar meeting changes, so the upgrade looks again.
+SAME_MEETING_RULE = 1
 
 
 def now() -> str:
@@ -207,6 +209,24 @@ class ContextService:
         self.auto_cursor: str | None = None
         self.reviewed_cursor: str | None = None
         self.migrate_calendar()
+        self.settle_calendar_conflicts()
+
+    def settle_calendar_conflicts(self) -> None:
+        """Once per rule: clear the disagreements that only ever showed no difference.
+
+        A failure here never holds the store back; the Calendar page leaves out such a
+        disagreement anyway, and the next start tries again.
+        """
+        if self.read("calendar-same-meeting", {}).get("rule") == SAME_MEETING_RULE:
+            return
+        try:
+            closed = self.archive.settle_same_meeting_conflicts()
+        except Exception:  # noqa: BLE001 - startup carries on without the tidy-up
+            log.warning("calendar_conflicts_not_settled", exc_info=True)
+            return
+        self.write(
+            "calendar-same-meeting", {"rule": SAME_MEETING_RULE, "closed": closed, "at": now()}
+        )
 
     def migrate_calendar(self) -> None:
         if self.read("one-calendar-migration", {}).get("complete"):
