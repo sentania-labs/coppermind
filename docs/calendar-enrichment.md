@@ -71,9 +71,9 @@ shows both values, so a conflict is never raised without something to point at.
 Both files stay as witnesses of the meeting either way. When two copies differ
 only in attendee responses, a meeting link, URL, category or free/busy flag,
 they are never asked about, and the copy from the file added later is the one in
-use, so the newest file wins and those stay current. The upgrade closes, once, every open choice from
-before this rule whose two copies show nothing different; the stored copy, and
-every choice you already made, stay as they are.
+use, so the newest file wins and those stay current. The upgrade closes,
+once, every open choice from before this rule whose two copies show nothing
+different; the stored copy, and every choice you already made, stay as they are.
 
 `GET /v1/calendars` retains its paginated response shape and describes the single
 calendar (`id: calendar`). Event details include provenance: export source ID,
