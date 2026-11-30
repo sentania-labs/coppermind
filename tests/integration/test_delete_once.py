@@ -143,7 +143,14 @@ async def test_a_note_vanishing_while_filing_is_under_way_is_not_called_deleted(
     counts = await reconcile_once(store)
 
     assert counts["deleted"] == 0
-    assert (await store.list_notes(NoteQuery(state="missing"))).items[0].id == note.id
+    missing = (await store.list_notes(NoteQuery(state="missing"))).items[0]
+    assert missing.id == note.id
+    assert missing.state_reason.startswith(filing.VANISHED)
+    stuck = await store.admin.notes.stuck(await store.get_problems())
+    assert [entry["id"] for entry in stuck] == [note.id]
+    detail = await store.admin.act("note", {"id": note.id})
+    assert detail["stuck"] == "missing"
+    assert detail["asks"] is True
 
 
 async def test_a_move_committed_as_delete_and_add_is_not_a_deletion(store: LocalStore):
