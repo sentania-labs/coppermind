@@ -128,3 +128,17 @@ async def test_deleting_the_filed_note_by_hand_leaves_no_card_for_the_copy_left(
 
     assert await _cards(store) == []
     assert "stuck" not in await store.admin.notes.detail({"id": note_id})
+
+
+async def test_a_differing_copy_with_a_broken_properties_block_keeps_its_card(store):
+    """The scan still reads the identity out of a broken block, so the card stays."""
+    note_id = await _with_a_copy(store)
+    copy = store.notes_root / LEFTOVER
+    copy.write_text(copy.read_text().replace("tags: []\n", "tags: [unclosed\n"))
+    await reconcile_once(store)
+
+    (card,) = await _cards(store)
+    assert card["id"] == note_id and card["copies"] == [LEFTOVER]
+    detail = await store.admin.notes.detail({"id": note_id})
+    assert detail["stuck"] == "copy"
+    assert detail["copy"]["path"] == LEFTOVER

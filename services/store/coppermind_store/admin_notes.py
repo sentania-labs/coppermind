@@ -272,12 +272,18 @@ class AdminNotes:
             stat = await asyncio.to_thread(path.stat)
         except (OSError, ValueError):
             return None
-        identity = None
+        schema = self.store.control.schema()
+        text = data.decode("utf-8", errors="replace")
         try:
             properties, body = fm.parse(data.decode("utf-8"))
-            identity = properties.get(self.store.control.schema().role("id_key"))
+            identity = properties.get(schema.role("id_key"))
         except (fm.FrontmatterError, UnicodeDecodeError):
-            body = data.decode("utf-8", errors="replace")
+            # Broken properties still carry the identity the scan reads from them, so a copy
+            # with a broken block stays a copy.
+            from coppermind_store.reconciler import _identity_from_broken
+
+            identity = _identity_from_broken(text, schema)
+            body = text
         return {
             "path": relative,
             "id": identity,
