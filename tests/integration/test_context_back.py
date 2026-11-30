@@ -122,3 +122,64 @@ async def test_notes_written_without_a_context_get_one_once_and_nothing_else_cha
                 k: v for k, v in before[note.id].items() if k != "context"
             }
             assert (await store.get_note(note.id)).body == bodies[note.id]
+
+
+async def named_meeting_note(store, context, calendar):
+    job, note = await record(store, context, "plaud/rec-1", AUDIO)
+    await store.patch_frontmatter(
+        note.id, PatchFrontmatter(set={"meeting": "evt-out"}), note.content_hash
+    )
+    context.calendar_candidates = calendar
+    return note
+
+
+async def test_a_calendar_that_cannot_answer_leaves_the_pass_open_until_it_can(store, monkeypatch):
+    monkeypatch.setattr(filled_in, "CONTEXT_RETRY_AFTER", filled_in.timedelta(0))
+    down = {"now": True}
+
+    async def calendar(note):
+        if down["now"]:
+            raise TimeoutError("calendar mirror not ready")
+        return [CUSTOMER_MEETING]
+
+    async with Service(reply=reply(TOM)) as service:
+        context = await lifecycle(store, service)
+        answering(context, [])
+        set_domains(store, [WORK], [PERSONAL])
+        note = await named_meeting_note(store, context, calendar)
+
+        assert await filled_in.add_missing_context(context) == 0
+        assert context.read(filled_in.CONTEXT_FILLED, None) is None
+        assert "context" not in await properties_on_disk(store, note.id)
+
+        down["now"] = False
+        assert await filled_in.add_missing_context(context) == 1
+        assert (await properties_on_disk(store, note.id))["context"] == "external"
+        assert context.read(filled_in.CONTEXT_FILLED, None) is not None
+        assert await filled_in.add_missing_context(context) == 0
+
+
+async def test_a_retry_waits_and_a_note_that_keeps_failing_ends_the_pass(store, monkeypatch):
+    calls = []
+
+    async def calendar(note):
+        calls.append(note.id)
+        raise TimeoutError("calendar mirror not ready")
+
+    async with Service(reply=reply(TOM)) as service:
+        context = await lifecycle(store, service)
+        answering(context, [])
+        set_domains(store, [WORK], [PERSONAL])
+        note = await named_meeting_note(store, context, calendar)
+
+        # A failed pass is not tried again at once.
+        assert await filled_in.add_missing_context(context) == 0
+        assert await filled_in.add_missing_context(context) == 0
+        assert len(calls) == 1
+
+        monkeypatch.setattr(filled_in, "CONTEXT_RETRY_AFTER", filled_in.timedelta(0))
+        for _ in range(filled_in.CONTEXT_ATTEMPT_LIMIT + 3):
+            await filled_in.add_missing_context(context)
+        assert len(calls) == filled_in.CONTEXT_ATTEMPT_LIMIT
+        assert context.read(filled_in.CONTEXT_FILLED, None) is not None
+        assert "context" not in await properties_on_disk(store, note.id)

@@ -15,7 +15,7 @@ only record of who wrote a value, and nothing about it is shown to the owner.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
@@ -302,21 +302,31 @@ async def keep_job_current(context: Any, before: Any, after: Any) -> None:
 
 
 CONTEXT_FILLED = "context-filled-in"
+CONTEXT_ATTEMPTS = "context-filled-in-attempts"
+CONTEXT_ATTEMPT_LIMIT = 6
+CONTEXT_RETRY_AFTER = timedelta(minutes=5)
 
 
 async def add_missing_context(context: Any) -> int:
     """Once, give the notes Coppermind wrote while it wrote no context a context, by the same
     rule as any other note, and touch nothing else in them. A note that has a context keeps it
     whatever it says. It waits until the owner has set their own domains in Admin: until then
-    nothing could be said, and the one pass is not spent. Returns how many notes got one."""
+    nothing could be said, and the one pass is not spent. A note that fails for a reason that
+    could pass later (the calendar not ready, an edit in progress) leaves the pass open to run
+    again after a while, up to a few times, and then the pass ends. Returns how many notes got
+    one."""
     if context.read(CONTEXT_FILLED, None) is not None:
+        return 0
+    tried = context.read(CONTEXT_ATTEMPTS, None) or {}
+    attempts = int(tried.get("attempts", 0))
+    if attempts and datetime.now(UTC) - datetime.fromisoformat(tried["at"]) < CONTEXT_RETRY_AFTER:
         return 0
     general = context.store.control.settings().general
     if not (general.work_domains or general.personal_domains):
         return 0
     schema = context.store.control.schema()
     key = schema.role("context_key")
-    added = 0
+    added = failed = 0
     async with context.lock:
         jobs = [
             job
@@ -343,21 +353,28 @@ async def add_missing_context(context: Any) -> int:
             await keep_job_current(context, note, after)
             added += 1
         except Exception:  # noqa: BLE001
-            log.exception("the note %s could not be given a context", job.note_id)
-    context.write(CONTEXT_FILLED, {"at": datetime.now(UTC).isoformat(), "notes": added})
+            failed += 1
+            log.exception("a note could not be given a context")
+    attempts += 1
+    now = datetime.now(UTC).isoformat()
+    if failed and attempts < CONTEXT_ATTEMPT_LIMIT:
+        log.warning("%d notes could not be given a context; trying again later", failed)
+        context.write(CONTEXT_ATTEMPTS, {"attempts": attempts, "at": now})
+        return added
+    if failed:
+        log.warning("%d notes could not be given a context; giving up", failed)
+    context.write(CONTEXT_FILLED, {"at": now, "notes": added, "failed": failed})
     return added
 
 
 async def _meeting_of(context: Any, note: Any) -> dict[str, Any] | None:
-    """The calendar meeting a note names, when the calendar can say."""
+    """The calendar meeting a note names, or None when it names none or the calendar has no such
+    meeting. A calendar that cannot answer raises, so the caller can tell it from no meeting."""
     assignment = context.config().assignments["enrichment"]
     named = note.frontmatter.get(assignment.event_key(note.frontmatter))
     if not named or not isinstance(named, str):
         return None
-    try:
-        events = await context.calendar_candidates(note)
-    except Exception:  # noqa: BLE001
-        return None
+    events = await context.calendar_candidates(note)
     return next((e for e in events if e.get("event_id") == named), None)
 
 
