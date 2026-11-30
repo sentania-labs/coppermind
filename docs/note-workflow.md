@@ -110,7 +110,8 @@ naming both dates. Saving `date` from the Obsidian plugin removes the legacy `ti
 
 `account` is a list of customer names. A plain string is read as a one-item list.
 Neither `context` nor `account` holds a note back: a reviewed note with no context, or
-with `context: external` and no account, files all the same.
+with `context: external` and no account, files all the same. A reference note that
+applies to several customers lists them all, and a note found by any one of them.
 
 ### Context
 
@@ -135,8 +136,7 @@ with several addresses counts on the owner's side when any of them is on the own
 domains. Calendar rooms are ignored. The owner's own value is never overwritten: Coppermind
 refreshes only a context it wrote itself and the owner has not changed or cleared. Notes
 Coppermind wrote while it wrote no context get one once, as soon as the owner has saved
-their domains, and nothing else in them changes. A reference note that
-applies to several customers lists them all, and a note found by any one of them.
+their domains, and nothing else in them changes.
 
 Marking a note reviewed always files it. Once the file has stopped changing, the note
 moves to `{type}/YYYY/YYYY-MM/` by its day alone. A name already taken in that folder is
