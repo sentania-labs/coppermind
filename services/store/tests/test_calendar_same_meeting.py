@@ -106,6 +106,9 @@ INVISIBLE = {
     "a priority": body(DTSTAMP="PRIORITY:5"),
     "an html copy of the description": body(DTSTAMP="X-ALT-DESC;FMTTYPE=text/html:<p>Agenda</p>"),
     "a plain confirmed status": body(DTSTAMP="STATUS:CONFIRMED"),
+    "a different response": body(
+        ATTENDEE=f"{CASEY}\r\n{DANA.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=DECLINED')}"
+    ),
     "the domain in capitals": body(
         ATTENDEE=f"{CASEY.replace('example.com', 'EXAMPLE.com')}\r\n{DANA}"
     ),
@@ -129,8 +132,8 @@ VISIBLE = {
     ),
     "attendees": (
         body(ATTENDEE=f"{CASEY}\r\nATTENDEE;CN=Eli:mailto:eli@example.com"),
-        "Dana (dana@example.com), accepted",
-        "Eli (eli@example.com), no reply",
+        "Dana (dana@example.com)",
+        "Eli (eli@example.com)",
     ),
     "repeating pattern": (body(DTSTAMP="RRULE:FREQ=WEEKLY;BYDAY=WE"), "", "FREQ=WEEKLY;BYDAY=WE"),
 }
@@ -177,8 +180,8 @@ def test_a_change_nobody_sees_is_the_same_meeting_and_never_a_conflict(name):
 
     assert problems == []
     kept = merged[stored.identity]
-    # The stored copy stays in use, and both files witness the meeting.
-    assert kept.component == stored.component
+    # The stored copy stays in use unless the response changed, and both files witness it.
+    assert kept.component == (incoming if name == "a different response" else stored).component
     assert [p.source_id for p in kept.provenance] == ["2026-11-03", "2026-11-17"]
 
 
@@ -212,30 +215,26 @@ def test_a_real_difference_is_named_and_shows_both_values(label):
     assert merged[stored.identity] == stored
 
 
-def test_a_different_response_is_a_difference_and_is_named_in_words():
+def test_a_different_response_keeps_the_later_files_copy_in_use():
     declined = body(ATTENDEE=f"{CASEY}\r\n{DANA.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=DECLINED')}")
     stored, incoming = meeting(source="2026-11-03"), meeting(declined, source="2026-11-17")
 
-    found = differences(incoming, stored)
-
-    assert [item.label for item in found] == ["attendees"]
-    assert found[0].stored == "Dana (dana@example.com), accepted"
-    assert found[0].incoming == "Dana (dana@example.com), declined"
-    # The response alone does not change the hash, which is why it was never compared.
-    assert incoming.semantic_hash == stored.semantic_hash
     merged, problems = merge_with_problems({stored.identity: stored}, [incoming])
-    assert len(problems) == 1
-    assert "attendees" in problems[0].reason
+
+    assert problems == []
+    kept = merged[stored.identity]
+    dana = next(p for p in kept.people if "dana" in p.address)
+    assert dana.participation == "DECLINED"
+    assert [p.source_id for p in kept.provenance] == ["2026-11-03", "2026-11-17"]
+
+
+def test_a_difference_nobody_sees_other_than_a_response_leaves_the_stored_copy_alone():
+    stored = meeting(source="2026-11-03")
+    incoming = meeting(INVISIBLE["an alarm"], source="2026-11-17")
+
+    merged, _ = merge_with_problems({stored.identity: stored}, [incoming])
+
     assert merged[stored.identity].component == stored.component
-
-
-def test_no_answer_and_needs_action_are_the_same_response():
-    silent = body(ATTENDEE=f"{CASEY}\r\nATTENDEE;CN=Dana:mailto:dana@example.com")
-    waiting = body(
-        ATTENDEE=f"{CASEY}\r\nATTENDEE;CN=Dana;PARTSTAT=NEEDS-ACTION:mailto:dana@example.com"
-    )
-
-    assert differences(meeting(silent), meeting(waiting)) == []
 
 
 def test_an_identical_reimport_raises_nothing():
@@ -336,15 +335,16 @@ def test_a_second_export_of_the_same_meetings_raises_nothing(archive):
         assert {p.source_id for p in stored.provenance} == {one.id, two.id}
 
 
-def test_a_response_only_change_between_two_files_raises_one_conflict_naming_attendees(archive):
+def test_a_response_only_change_between_two_files_raises_nothing_and_uses_the_later(archive):
     declined = body(ATTENDEE=f"{CASEY}\r\n{DANA.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=DECLINED')}")
-    drop(archive, "nov-3.ics", body())
-    receipt = drop(archive, "nov-17.ics", declined)
+    one = drop(archive, "nov-3.ics", body())
+    two = drop(archive, "nov-17.ics", declined)
 
-    assert len(archive.catalog().conflicts) == 1
-    conflicts = next(r for r in archive.receipts() if r.id == receipt.id).conflicts
-    assert len(conflicts) == 1
-    assert "attendees" in conflicts[0].reason
+    assert archive.catalog().conflicts == []
+    (stored,) = archive.catalog().events.page(None)
+    assert {p.source_id for p in stored.provenance} == {one.id, two.id}
+    dana = next(p for p in stored.people if "dana" in p.address)
+    assert dana.participation == "DECLINED"
 
 
 def pre_upgrade(monkeypatch, archive):

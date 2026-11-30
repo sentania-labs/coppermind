@@ -95,7 +95,8 @@ def test_a_difference_only_in_ignored_properties_is_not_a_conflict():
     assert incoming[0].semantic_hash == stored[0].semantic_hash
     merged, problems = merge_with_problems(current, incoming)
     assert problems == []
-    # The revisions differ, so the newer copy simply replaces the stored one.
+    # Equal hash and equal revision, so the incoming record simply replaces the
+    # stored one and only its shown fields move.
     assert merged[stored[0].identity] == incoming[0]
     assert merged[stored[0].identity].people[0].participation == "TENTATIVE"
 

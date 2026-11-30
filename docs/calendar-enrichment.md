@@ -63,13 +63,13 @@ past it. Problems includes unsupported and oversized Dropbox files.
 Two exports of one unchanged meeting are the same meeting, however differently
 the provider wrote them, and never raise a conflict. Only what a person can see
 counts: title, start, end, location, description, status, organizer, attendees
-and their names and responses (accepted, declined, tentative, no reply), and the
-repeating pattern. Response bookkeeping flags (`RSVP`, `CUTYPE`),
-scheduling parameters, provider stamps and properties (`DTSTAMP`,
+and their names, and the repeating pattern. Attendee responses (`PARTSTAT`),
+response bookkeeping flags (`RSVP`, `CUTYPE`), scheduling parameters, provider stamps and properties (`DTSTAMP`,
 `LAST-MODIFIED`, `X-*`) and timezone definitions do not. When a difference does
 show, the Calendar page names it and shows both values, so a conflict is never
 raised without something to point at. Both files stay as witnesses of the
-meeting either way. The upgrade closes, once, every open choice from before this
+meeting either way. When two copies differ only in attendee responses, the copy
+from the file added later is the one in use, so responses stay current. The upgrade closes, once, every open choice from before this
 rule whose two copies show nothing different; the stored copy, and every choice
 you already made, stay as they are.
 
