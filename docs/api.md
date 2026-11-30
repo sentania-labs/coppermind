@@ -186,17 +186,17 @@ Problems includes missing notes with their `state_reason` and durable path
 notices naming the observed and indexed paths.
 While filing is in flight, its journal holds hash-checked note copies; they are
 dropped once filing settles, and a deleted note's journal goes with it. When a
-note vanishes between paths while its filing is unfinished, treating it as deleted requires Git evidence of
-removal of a journaled origin or its owner's word in Admin; otherwise it stays
-missing and the reason names the last known hash and why evidence is unavailable.
-A note whose filing finished and that is deleted afterwards is judged like any other.
+note vanishes between paths while its filing is unfinished, treating it as
+deleted requires Git evidence of removal of a journaled origin or its owner's
+word in Admin; otherwise it stays missing and the reason names the last known
+hash and why evidence is unavailable. A note whose filing finished and that is
+deleted afterwards is judged like any other.
 Any other missing note is removed by the store on its own: at once when Git
 records its removal, and otherwise after 15 minutes of absence on complete scans,
 in both cases only while another note vouches for the notes filesystem (see
 [deleting a note](data-and-settings.md#deleting-a-note)). Nothing is kept to
 restore a removed note from; it is recovered from the Git history of the notes
-filesystem by hand for now. For a missing
-note, `GET /v1/notes/{id}/recovery` (`notes:read`) previews and
+filesystem by hand for now. For a missing note, `GET /v1/notes/{id}/recovery` (`notes:read`) previews and
 `POST /v1/notes/{id}/restore` (`notes:read` and `notes:write`) explicitly restores it from its verified matching filing copy without
 claiming a committed removal (`evidence_pending: true`, empty `removal_commit`).
 Confirmation is bound to the note ID, destination and content hash, and restore

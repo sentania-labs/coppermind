@@ -17,7 +17,8 @@ scheduled.
 Git-backed note deletion, automatic identity recovery, Admin/API restore
 previews of missing notes, exclusive restore, and Git health visibility are being
 delivered together. A deletion Git records removes the note's records and orphaned
-sources at once, and one Git cannot speak for does after 15 minutes of absence (see [deleting a note](data-and-settings.md#deleting-a-note));
+sources at once, and one Git cannot speak for does after 15 minutes of absence
+(see [deleting a note](data-and-settings.md#deleting-a-note));
 deleted notes are recovered from the vault's Git history by hand for now.
 Delete-to-trash and a general history browser are not included.
 The Admin sidebar tagline is removed in the same batch.

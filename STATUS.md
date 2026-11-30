@@ -817,12 +817,12 @@ or failed scan, nor unless a note the mirror already knew when this one went
 absent is still on disk: without that witness the notes filesystem is treated
 as unavailable, and nothing is removed whatever Git records. The only note the
 mirror knows is the exception, when Git records its removal. Missing notes an
-earlier release left behind go the same way after an upgrade. A missing note leaves active search, review counts, filing, and path ownership;
-the listing API can filter it explicitly. A returning identity recovers
-automatically at its observed path, subject to the existing publication rules.
+earlier release left behind go the same way after an upgrade. A missing note
+leaves active search, review counts, filing, and path ownership; the listing API
+can filter it explicitly. A returning identity recovers automatically at its
+observed path, subject to the existing publication rules.
 
-When a note is removed, the store removes what it kept about it in
-the same pass: its mirror row, search entry, saved filing journal, what dossiers
+When a note is removed, the store removes what it kept about it in the same pass: its mirror row, search entry, saved filing journal, what dossiers
 and voices learned from it, and the recording sources only it opened, unless a
 live note still cites them. A merged-away recording note is removed the same way.
 There is no recovery copy, keep time, Deleted tab or clean-up step; Git history
@@ -845,9 +845,9 @@ destination or a returned identity. Confirmation is recorded under
 request, reconcile and inspect the note before retrying; an already returned
 note is never overwritten.
 
-A note that vanished while filing was moving it (its journal unfinished) keeps `missing` with a
-`state_reason` naming the last known hash, and lasting absence never removes
-it. It is the one missing note Admin lists for its owner, to bring back when a
+A note that vanished while filing was moving it (its journal unfinished) keeps
+`missing` with a `state_reason` naming the last known hash, and lasting absence
+never removes it. It is the one missing note Admin lists for its owner, to bring back when a
 verified copy is held or to say is gone on purpose; saying so removes it on the
 next scan. A note whose filing finished is removed like any other.
 Git lookups use bounded object batches and cache only requested absent

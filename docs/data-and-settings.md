@@ -463,8 +463,7 @@ vault's Git history is never written and is the only safety net: a deleted note 
 recovered from it by hand for now. Files go first and the row last, so a removal
 that stops part way is found and finished on the next pass.
 
-A missing
-note with a verified saved filing copy can be restored from it; the restore record
+A missing note with a verified saved filing copy can be restored from it; the restore record
 is written under `/data/state/note-restores/`. Admin's own destructive file actions
 (delete a note, replace, keep original or copy) delete the file and keep nothing.
 
