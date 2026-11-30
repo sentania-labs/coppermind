@@ -207,6 +207,31 @@ async def test_a_note_arriving_on_an_emptied_notes_filesystem_vouches_for_nothin
     }
 
 
+async def test_a_note_arriving_before_the_first_scan_of_an_emptied_filesystem_vouches_for_nothing(
+    store: LocalStore,
+):
+    """The window between the volume emptying and the scan that notices is no exception."""
+    made = await notes(store, "One", "Two", "Three")
+    git(store.notes_root, "init", "-q")
+    commit(store.notes_root)
+    await reconcile_once(store)
+    for note in made:
+        (store.notes_root / note.path).unlink()
+    await store.create_note(CreateNote(title="Written after", body="A recording came in.\n"))
+    commit(store.notes_root)
+
+    assert (await reconcile_once(store))["deleted"] == 0
+    await time_passes(store)
+    assert (await reconcile_once(store))["deleted"] == 0
+
+    assert await states(store) == {
+        "One": "missing",
+        "Two": "missing",
+        "Three": "missing",
+        "Written after": "ok",
+    }
+
+
 async def test_a_note_arriving_does_not_let_git_empty_the_mirror_either(store: LocalStore):
     made = await notes(store, "One", "Two", "Three")
     git(store.notes_root, "init", "-q")

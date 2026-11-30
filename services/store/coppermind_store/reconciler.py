@@ -647,7 +647,7 @@ async def reconcile_once(
                         # the removal or the note has stayed absent long enough. A note that
                         # vanished while it was being filed is the one case left for its
                         # owner: only Git or the owner's word removes it.
-                        since = row.updated_at if row.state == "missing" else scan_started
+                        since = row.updated_at if row.state == "missing" else trust.present_since
                         removed = (
                             row.id in said_gone
                             or (removal is not None and trust.git(since))
@@ -665,9 +665,10 @@ async def reconcile_once(
                     # say is read before the statement rather than after it.
                     previous_path = row.path
                     if observed is not None or row.state != "missing":
-                        # A missing row's stamp is when the note was first found absent, which
-                        # is what the wait above is counted from. A reworded reason leaves it.
-                        values["updated_at"] = now
+                        # A missing row's stamp is when the note was last known present, which
+                        # is what the wait above is counted from, and what a witness has to
+                        # predate. A reworded reason leaves it.
+                        values["updated_at"] = now if observed is not None else trust.present_since
                     result = await session.execute(
                         sa.update(Note)
                         .where(Note.id == row.id, Note.updated_at <= scan_started)
@@ -700,6 +701,8 @@ async def reconcile_once(
                         counts["changed"] += 1
     except (SQLAlchemyError, OSError) as exc:
         raise MetadataUnavailable(str(exc)) from exc
+    if not scan.deferred:
+        store._last_scan_started = scan_started
     taken: set[str] = set()
     if gone:
         from coppermind_store.removal import remove_notes
@@ -736,12 +739,15 @@ class _AbsenceTrust:
     absent since `since` is only called deleted when another note vouches for the notes
     filesystem: one the mirror knew by then and that is on disk now. A note that arrived
     after the others vanished vouches for nothing, because Coppermind writes new notes
-    onto an empty mount point as readily as onto the real one.
+    onto an empty mount point as readily as onto the real one. A note not yet missing
+    was last known present when the previous complete pass began, so that is the moment
+    it is judged absent since, not the start of the pass that finds it gone.
     """
 
     oldest_on_disk: datetime | None
     only_note: bool
     quiet_since: datetime
+    present_since: datetime
 
     def _vouched(self, since: datetime) -> bool:
         return self.oldest_on_disk is not None and self.oldest_on_disk <= since
@@ -786,8 +792,9 @@ def _absence_trust(
         if (entry := by_id.get(note_id)) is not None and entry.first_seen_at is not None
     ]
     oldest_on_disk = min(on_disk, default=None)
+    present_since: datetime = getattr(store, "_last_scan_started", None) or scan_started
     since = [
-        (entry.updated_at if entry.state == "missing" else None) or scan_started
+        (entry.updated_at if entry.state == "missing" else None) or present_since
         for entry in (by_id[note_id] for note_id in absent)
     ]
     # No absent note has a witness: the notes this store knew are gone and at most later
@@ -807,7 +814,10 @@ def _absence_trust(
             )
         store._absence_held_back = emptied and len(by_id) > 1
     return _AbsenceTrust(
-        oldest_on_disk=oldest_on_disk, only_note=len(by_id) == 1, quiet_since=quiet_since
+        oldest_on_disk=oldest_on_disk,
+        only_note=len(by_id) == 1,
+        quiet_since=quiet_since,
+        present_since=present_since,
     )
 
 
