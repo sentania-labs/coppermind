@@ -1,8 +1,9 @@
 """Read Git evidence in batches, and restore a missing note from its saved filing copy.
 
 Git is only read here. No checkout, hooks, filters, remote access or ref writes
-are involved. A removal Git records is the signal that a note is gone: the note's own
-records are removed with it and nothing is kept back in their place.
+are involved. A removal Git records says at once that a note is gone: the note's own
+records are removed with it and nothing is kept back in their place. A note Git cannot
+speak for is settled by the reconciler from lasting absence instead.
 """
 
 from __future__ import annotations
@@ -153,7 +154,9 @@ class GitHistory:
         head = None
         try:
             if not enabled:
-                raise HistoryUnavailable("Git history is disabled; absent notes remain missing")
+                raise HistoryUnavailable(
+                    "Git history is disabled; absent notes are removed after staying absent"
+                )
             head = self.git("rev-parse", "--verify", "HEAD").decode().strip()
             if wanted is not None and (
                 head != self.head or key != self.key or not wanted.issubset(self.wanted)
@@ -298,6 +301,29 @@ class GitHistory:
                     note_id=note_id,
                     path=path,
                     content_hash=digest,
+                    removal_commit=commit,
+                    blob=blob,
+                )
+        return None
+
+    def removal_at(self, note_id: str, path: str) -> Removal | None:
+        """The newest removal Git records of a file carrying this identity at `path`.
+
+        `evidence` also asks for the bytes the mirror last read. That keeps a note whose
+        last edit Git never saw from being called deleted. Here the file is simply gone
+        from where it was, Git has recorded that, and no file of that identity is left
+        anywhere in HEAD (a move is not a removal), so the note was deleted.
+        """
+        candidates = self.removed.get(note_id, [])
+        latest = candidates[0][0] if candidates else None
+        for commit, blob, old_path, data in candidates:
+            if commit != latest:
+                break
+            if old_path == path:
+                return Removal(
+                    note_id=note_id,
+                    path=path,
+                    content_hash=content_hash(data),
                     removal_commit=commit,
                     blob=blob,
                 )

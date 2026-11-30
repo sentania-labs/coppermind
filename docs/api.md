@@ -187,10 +187,14 @@ notices naming the observed and indexed paths.
 While filing is in flight, its journal holds hash-checked note copies; they are
 dropped once filing settles, and a deleted note's journal goes with it. When a
 note vanishes between paths, treating it as deleted requires Git evidence of
-removal of a journaled origin; otherwise it stays missing and the reason names
-the last known hash and why evidence is unavailable. A note Git records as
-removed is removed from the store at once, with nothing kept to restore from;
-it is recovered from the vault's Git history by hand for now. For a missing
+removal of a journaled origin or its owner's word in Admin; otherwise it stays
+missing and the reason names the last known hash and why evidence is unavailable.
+Any other missing note is removed by the store on its own: at once when Git
+records its removal, and otherwise after 15 minutes of absence on complete scans,
+in both cases only while another note vouches for the notes filesystem (see
+[deleting a note](data-and-settings.md#deleting-a-note)). Nothing is kept to
+restore a removed note from; it is recovered from the Git history of the notes
+filesystem by hand for now. For a missing
 note, `GET /v1/notes/{id}/recovery` (`notes:read`) previews and
 `POST /v1/notes/{id}/restore` (`notes:read` and `notes:write`) explicitly restores it from its verified matching filing copy without
 claiming a committed removal (`evidence_pending: true`, empty `removal_commit`).

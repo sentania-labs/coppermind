@@ -24,6 +24,16 @@ Only observed absence makes a note missing. A file the scan can see but cannot
 identify, parse or open is recorded as present and unparsed, because reporting
 a file the captain still has as deleted is the failure this service exists to
 prevent.
+
+A note found absent is removed, records and all, as soon as one of three things
+says it is really gone: Git records the removal of its file, its owner said so
+in Admin, or it has stayed absent for `ABSENCE_CONFIRMED_AFTER` on complete
+scans. The last one is what covers a note Git cannot speak for: one moved or
+created between two snapshots, one in a folder kept out of history, or any note
+while history is off or unreadable. Short of the owner's word, nothing is
+removed unless a note the mirror already knew is still on disk to vouch for
+the notes filesystem, and a note that vanished while it was being filed is
+left for its owner.
 """
 
 from __future__ import annotations
@@ -118,6 +128,17 @@ MISSING_REASON = "not observed during reconciliation"
 UNPARSED_REASON = "frontmatter could not be parsed"
 UNREADABLE_REASON = "file could not be read"
 
+# How long a note has to stay absent before its records go without Git having
+# recorded the removal. Long enough for a move a device delivers as a delete
+# and then an add to finish arriving, and for the Git helper to record an
+# ordinary deletion first. A removal Git records does not wait this long: the
+# helper commits only a tree that stayed unchanged for its own debounce.
+ABSENCE_CONFIRMED_AFTER = timedelta(minutes=15)
+
+# Notes their owner said in Admin are gone on purpose, kept in the context
+# state. The next complete scan that still finds one absent removes it.
+SAID_GONE = "admin-gone-notes"
+
 
 @dataclass(frozen=True)
 class QuietWindow:
@@ -172,6 +193,8 @@ class MirrorEntry:
     state_reason: str | None
     size_bytes: int
     mtime: datetime | None
+    first_seen_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -520,6 +543,8 @@ async def reconcile_once(
             store.note_history.refresh, schema.role("id_key"), settings.git.enabled, absent
         )
     pending = sorted(set(observations) | absent)
+    said_gone = set(store.context.read(SAID_GONE, [])) if by_id else set()
+    trust = _absence_trust(store, scan, by_id, observations, absent, scan_started)
 
     counts = {
         "adopted": adopted,
@@ -593,10 +618,21 @@ async def reconcile_once(
                     removed = False
                     if observed is None:
                         removal = store.note_history.evidence(row.id, row.path, row.content_hash)
+                        in_flight = False
                         if removal is None:
-                            from coppermind_store.filing import vanished_removal
+                            from coppermind_store.filing import (
+                                filing_in_flight,
+                                vanished_removal,
+                            )
 
+                            if not filing_in_flight(store, row.id):
+                                # Deleted by hand after an edit Git had not yet recorded: the
+                                # file is gone from where it was and Git saw it go, which is a
+                                # deletion whatever the last bytes were.
+                                removal = store.note_history.removal_at(row.id, row.path)
+                        if removal is None:
                             removal, reason = vanished_removal(store, row)
+                            in_flight = bool(reason)
                             if removal is None and reason:
                                 values = {
                                     key: value
@@ -606,10 +642,21 @@ async def reconcile_once(
                                     }.items()
                                     if getattr(row, key) != value
                                 }
-                        if removal is not None:
-                            # Git records the removal: the note is gone, and so are its records.
-                            # It reads as missing until they are, which is only a moment.
-                            removed = True
+                        # The owner said the note is gone, or other notes vouch that the
+                        # notes filesystem is the one this note was on and either Git records
+                        # the removal or the note has stayed absent long enough. A note that
+                        # vanished while it was being filed is the one case left for its
+                        # owner: only Git or the owner's word removes it.
+                        since = row.updated_at if row.state == "missing" else scan_started
+                        removed = (
+                            row.id in said_gone
+                            or (removal is not None and trust.git(since))
+                            or (
+                                row.state == "missing"
+                                and not in_flight
+                                and trust.absence(since, scan_started)
+                            )
+                        )
                     if not values:
                         if removed:
                             gone.append(row.id)
@@ -617,7 +664,10 @@ async def reconcile_once(
                     # The update writes through to this row, so what it used to
                     # say is read before the statement rather than after it.
                     previous_path = row.path
-                    values["updated_at"] = now
+                    if observed is not None or row.state != "missing":
+                        # A missing row's stamp is when the note was first found absent, which
+                        # is what the wait above is counted from. A reworded reason leaves it.
+                        values["updated_at"] = now
                     result = await session.execute(
                         sa.update(Note)
                         .where(Note.id == row.id, Note.updated_at <= scan_started)
@@ -650,20 +700,115 @@ async def reconcile_once(
                         counts["changed"] += 1
     except (SQLAlchemyError, OSError) as exc:
         raise MetadataUnavailable(str(exc)) from exc
+    taken: set[str] = set()
     if gone:
         from coppermind_store.removal import remove_notes
 
         try:
-            counts["deleted"] += len(await remove_notes(store, gone))
+            taken = await remove_notes(store, gone)
+            counts["deleted"] += len(taken)
         except (SQLAlchemyError, OSError, ValueError, StoreError) as exc:
             # The rows are still there, so the next pass finds these notes absent and tries again.
             log.warning("note removal deferred", notes=len(gone), reason=type(exc).__name__)
+    # The owner's word is about the file that was absent when they gave it. Once that note
+    # is removed, or its file is back, or the mirror no longer knows it, the word is spent.
+    # A removal that was put off keeps it, so the next pass does not ask again.
+    spent = said_gone & (taken | set(observations)) | (said_gone - set(by_id))
+    if spent:
+        async with store.context.lock:
+            listed = store.context.read(SAID_GONE, [])
+            store.context.write(SAID_GONE, [item for item in listed if item not in spent])
     store.control.write_reconciler_exclusions(scan.exclusions)
     try:
         await store.entities.refresh()
     except Exception as exc:  # noqa: BLE001 - dossiers must not stop note reconciliation
         log.warning("dossier refresh deferred", reason=type(exc).__name__)
     return counts
+
+
+@dataclass(frozen=True)
+class _AbsenceTrust:
+    """What one pass may conclude from a known note being absent.
+
+    Absence is also what an unmounted, emptied, wrong or half-restored notes filesystem
+    looks like, and removing records there would wipe the mirror of notes their owner
+    still has. A deferred pass has no absent notes to begin with. Beyond that, a note
+    absent since `since` is only called deleted when another note vouches for the notes
+    filesystem: one the mirror knew by then and that is on disk now. A note that arrived
+    after the others vanished vouches for nothing, because Coppermind writes new notes
+    onto an empty mount point as readily as onto the real one.
+    """
+
+    oldest_on_disk: datetime | None
+    only_note: bool
+    quiet_since: datetime
+
+    def _vouched(self, since: datetime) -> bool:
+        return self.oldest_on_disk is not None and self.oldest_on_disk <= since
+
+    def git(self, since: datetime) -> bool:
+        """Whether a removal Git records may be believed.
+
+        The Git helper snapshots an emptied volume as faithfully as a real deletion, so
+        its record needs the same witness. The one exception is the only note the mirror
+        knows: nothing can vouch for it, and that is a person deleting the one note they
+        have. An unmounted volume has no history to record a removal at all.
+        """
+        return self._vouched(since) or self.only_note
+
+    def absence(self, since: datetime, now: datetime) -> bool:
+        """Whether lasting absence alone, without Git's record, may stand as a deletion.
+
+        The note has been absent for `ABSENCE_CONFIRMED_AFTER`, and for that long the
+        notes filesystem has looked whole on every pass, no note has come back from
+        missing, and this process has been running. Notes returning are a notes
+        filesystem still being delivered, and one still absent may only be next in line.
+        """
+        return (
+            self._vouched(since)
+            and now - since >= ABSENCE_CONFIRMED_AFTER
+            and now - self.quiet_since >= ABSENCE_CONFIRMED_AFTER
+        )
+
+
+def _absence_trust(
+    store: LocalStore,
+    scan: ScanResult,
+    by_id: dict[str, MirrorEntry],
+    observations: dict[str, Observation],
+    absent: set[str],
+    scan_started: datetime,
+) -> _AbsenceTrust:
+    """Work out what this pass may conclude from absence, and keep the quiet clock."""
+    on_disk = [
+        entry.first_seen_at
+        for note_id in scan.seen
+        if (entry := by_id.get(note_id)) is not None and entry.first_seen_at is not None
+    ]
+    oldest_on_disk = min(on_disk, default=None)
+    since = [
+        (entry.updated_at if entry.state == "missing" else None) or scan_started
+        for entry in (by_id[note_id] for note_id in absent)
+    ]
+    # No absent note has a witness: the notes this store knew are gone and at most later
+    # arrivals remain, which is what an emptied volume looks like.
+    emptied = bool(absent) and (oldest_on_disk is None or oldest_on_disk > max(since))
+    quiet_since: datetime = getattr(store, "_absence_quiet_since", None) or scan_started
+    if emptied or any(by_id[note_id].state == "missing" for note_id in observations):
+        quiet_since = scan_started
+    store._absence_quiet_since = quiet_since
+    if not scan.deferred:
+        if emptied and len(by_id) > 1 and not getattr(store, "_absence_held_back", False):
+            # Said once, not every pass: this is the state that would otherwise be silent.
+            log.warning(
+                "absent notes kept, because no note known before they went is on the "
+                "notes filesystem",
+                notes=len(absent),
+            )
+        store._absence_held_back = emptied and len(by_id) > 1
+    return _AbsenceTrust(
+        oldest_on_disk=oldest_on_disk, only_note=len(by_id) == 1, quiet_since=quiet_since
+    )
 
 
 async def _follow_in_index(
@@ -702,7 +847,16 @@ async def _mirror_index(store: LocalStore) -> dict[str, MirrorEntry]:
     """Read the mirror's scan-relevant columns, in bounded keyset batches."""
     index: dict[str, MirrorEntry] = {}
     after: str | None = None
-    columns = (Note.id, Note.path, Note.state, Note.state_reason, Note.size_bytes, Note.mtime)
+    columns = (
+        Note.id,
+        Note.path,
+        Note.state,
+        Note.state_reason,
+        Note.size_bytes,
+        Note.mtime,
+        Note.first_seen_at,
+        Note.updated_at,
+    )
     try:
         async with store.session_factory() as session:
             while True:
@@ -720,6 +874,8 @@ async def _mirror_index(store: LocalStore) -> dict[str, MirrorEntry]:
                         state_reason=row.state_reason,
                         size_bytes=row.size_bytes,
                         mtime=row.mtime,
+                        first_seen_at=row.first_seen_at,
+                        updated_at=row.updated_at,
                     )
                 after = rows[-1].id
                 if len(rows) < _MIRROR_BATCH:

@@ -186,19 +186,60 @@ def test_a_note_about_to_be_filed_is_not_called_a_problem(admin):
     assert "Not filed" not in page
 
 
-def test_a_note_gone_on_purpose_can_be_said_to_be(admin):
+def test_a_note_whose_file_was_removed_asks_nothing_of_its_owner(admin):
     client, _, store = admin
-    store.views["note"].update(stuck="missing", gone=False, recent=False, can_restore=False)
+    store.views["note"].update(
+        stuck="missing", gone=False, recent=False, can_restore=False, asks=False
+    )
     page = client.get(f"/admin/notes/{NOTE}").text
-    assert "It is gone on purpose" in page
-    # With no saved copy there is nothing to bring back.
+    assert "No longer in your vault" in page
+    assert "There is nothing for you to do." in page
+    # Nothing to press: it is removed by itself.
+    assert "It is gone on purpose" not in page
+    assert "no record of it being deleted" not in page
     assert "Bring back" not in page
     assert "/admin/notes/restore" not in page
+    store.views["note"].update(recent=True)
+    page = client.get(f"/admin/notes/{NOTE}").text
+    assert "left your vault a few minutes ago" in page
+    assert "It is gone on purpose" not in page
+
+
+def test_a_note_that_vanished_while_being_filed_can_be_said_to_be_gone_on_purpose(admin):
+    client, _, store = admin
+    store.views["note"].update(
+        stuck="missing", gone=False, recent=False, can_restore=True, asks=True
+    )
+    page = client.get(f"/admin/notes/{NOTE}").text
+    assert "Disappeared while being filed" in page
+    assert "It is gone on purpose" in page
+    # Its card on the Notes page says what is different about it.
+    store.views["overview"]["notes"]["stuck"] = [
+        {
+            "id": NOTE,
+            "kind": "missing",
+            "title": "Vendor call",
+            "path": "Notes/Vendor call.md",
+            "reason": "",
+            "copies": [],
+            "when": "",
+        }
+    ]
+    listed = client.get("/admin/notes").text
+    assert "disappeared just as Coppermind was filing it" in listed
+    assert "no record of it being deleted" not in listed
+    # With no copy to bring back, the page says so and offers only the one answer.
+    store.views["note"].update(can_restore=False)
+    page = client.get(f"/admin/notes/{NOTE}").text
+    assert "Coppermind has no copy it can bring back." in page
+    assert "It is gone on purpose" in page and "Bring back the last version" not in page
     store.answers["note-gone"] = {"title": "Vendor call"}
     page = follow(client, post(client, f"/admin/notes/{NOTE}/gone", page=f"/admin/notes/{NOTE}"))
-    assert "is no longer listed as a problem. Nothing was deleted by this." in page
-    store.views["note"].update(recent=True)
-    assert "No longer in your vault" in client.get(f"/admin/notes/{NOTE}").text
+    assert "is gone on purpose, and Coppermind is removing what it kept about it." in page
+    store.views["note"].update(gone=True)
+    page = client.get(f"/admin/notes/{NOTE}").text
+    assert "you said that is on purpose" in page
+    assert "It is gone on purpose" not in page
 
 
 # -- a feature whose AI service is gone -------------------------------------------------------
@@ -1170,12 +1211,14 @@ def test_deleting_a_copy_or_replacing_a_file_says_it_is_final(admin):
 def test_a_missing_note_with_a_saved_copy_can_be_brought_back(admin, recent):
     client, _, store = admin
     here = f"/admin/notes/{NOTE}"
-    store.views["note"].update(stuck="missing", gone=False, recent=recent, can_restore=True)
+    store.views["note"].update(
+        stuck="missing", gone=False, recent=recent, can_restore=True, asks=True
+    )
     page = client.get(here).text
-    assert "Missing" in page and "No longer in your vault" not in page
+    assert "Disappeared while being filed" in page and "No longer in your vault" not in page
     assert "Bring back the last version" in page
     assert 'action="/admin/notes/restore"' in page
-    assert "Coppermind still has the last version it saw." in page
+    assert "Coppermind kept the last version it saw." in page
     for words in ("keep time", "clean up", "under deleted", "deleted list", "moves to deleted"):
         assert words not in _shown(page)
     store.answers["note-restore"] = {"title": "Vendor call", "path": "Review/Vendor call.md"}

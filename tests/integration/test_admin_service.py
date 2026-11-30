@@ -190,7 +190,7 @@ async def _no_wait(seconds):
     return None
 
 
-async def test_a_note_just_gone_is_not_called_missing_until_time_has_passed(store):
+async def test_a_note_that_left_the_notes_filesystem_is_never_a_card(store):
     note = await store.create_note(
         CreateNote(title="Gone", body="Words.\n", frontmatter={"date": "2026-10-14"})
     )
@@ -203,6 +203,7 @@ async def test_a_note_just_gone_is_not_called_missing_until_time_has_passed(stor
     assert await store.admin.notes.stuck([problem]) == []
     detail = await store.admin.act("note", {"id": note.id})
     assert (detail["stuck"], detail["recent"], detail["gone"]) == ("missing", True, False)
+    assert detail["asks"] is False
 
     import sqlalchemy as sa
 
@@ -211,11 +212,19 @@ async def test_a_note_just_gone_is_not_called_missing_until_time_has_passed(stor
     old = datetime.now(UTC) - MISSING_GRACE - timedelta(minutes=1)
     async with store.session_factory() as session, session.begin():
         await session.execute(sa.update(Note).where(Note.id == note.id).values(updated_at=old))
-    (listed,) = await store.admin.notes.stuck([problem])
-    assert (listed["id"], listed["kind"]) == (note.id, "missing")
-    # Its owner says it is gone on purpose: it stops being a problem and nothing is deleted.
-    assert (await store.admin.act("note-gone", {"id": note.id}))["title"] == "Gone"
+    # However long it has been gone, its owner is not asked: the next scan removes it.
     assert await store.admin.notes.stuck([problem]) == []
+    detail = await store.admin.act("note", {"id": note.id})
+    assert (detail["recent"], detail["asks"]) == (False, False)
+    # Only a note that vanished while it was being filed is listed.
+    from coppermind_store.filing import VANISHED
+
+    held = problem.model_copy(update={"reason": f"{VANISHED}; last known hash x"})
+    (listed,) = await store.admin.notes.stuck([held])
+    assert (listed["id"], listed["kind"]) == (note.id, "missing")
+    # Its owner says it is gone on purpose: it leaves the list, and the next scan removes it.
+    assert (await store.admin.act("note-gone", {"id": note.id}))["title"] == "Gone"
+    assert await store.admin.notes.stuck([held]) == []
     assert (await store.admin.act("note", {"id": note.id}))["gone"] is True
 
 

@@ -95,14 +95,53 @@ async def test_a_note_deleted_in_the_vault_is_gone_once_git_records_it(store: Lo
     assert not (await store.list_notes(NoteQuery())).items
 
 
-async def test_a_note_git_has_not_recorded_yet_is_only_missing(store: LocalStore):
+async def test_a_note_deleted_by_hand_after_an_edit_git_had_not_recorded_is_still_deleted(
+    store: LocalStore,
+):
+    """The owner deleted it, so it settles by itself: no card waits for them to say so."""
     note = await committed(store, title="Unsaved snapshot")
     path = store.notes_root / note.path
     path.write_bytes(path.read_bytes() + b"Uncaptured edit\n")
     await reconcile_once(store)
     path.unlink()
     commit(store.notes_root)
+
     counts = await reconcile_once(store)
+
+    assert counts["deleted"] == 1
+    assert not (await store.list_notes(NoteQuery())).items
+    assert await store.admin.notes.stuck(await store.get_problems()) == []
+
+
+async def test_a_note_git_never_recorded_is_only_missing_at_first(store: LocalStore):
+    note = await store.create_note(CreateNote(title="Never snapshotted"))
+    git(store.notes_root, "init", "-q")
+    (store.notes_root / "Unrelated.txt").write_text("Something else Git records.\n")
+    git(store.notes_root, "add", "Unrelated.txt")
+    git(store.notes_root, "commit", "-qm", "Snapshot")
+    (store.notes_root / note.path).unlink()
+
+    counts = await reconcile_once(store)
+
+    assert counts["deleted"] == 0
+    assert (await store.list_notes(NoteQuery(state="missing"))).items[0].id == note.id
+
+
+async def test_a_note_vanishing_while_filing_is_under_way_is_not_called_deleted(
+    store: LocalStore,
+):
+    note = await committed(store, title="Mid filing")
+    journal = store.control.store.state_dir / "filing" / f"{note.id}.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps({"complete": False, "copies": []}))
+    path = store.notes_root / note.path
+    path.write_bytes(path.read_bytes() + b"Edit filing has not settled\n")
+    await reconcile_once(store)
+    path.unlink()
+    commit(store.notes_root)
+
+    counts = await reconcile_once(store)
+
     assert counts["deleted"] == 0
     assert (await store.list_notes(NoteQuery(state="missing"))).items[0].id == note.id
 
@@ -116,7 +155,7 @@ async def test_a_move_committed_as_delete_and_add_is_not_a_deletion(store: Local
     assert (await store.get_note(note.id)).path == "Moved.md"
 
 
-async def test_unreadable_git_never_removes_a_note(store: LocalStore):
+async def test_unreadable_git_does_not_remove_a_note_at_once(store: LocalStore):
     note = await committed(store, title="Git offline")
     (store.notes_root / note.path).unlink()
     commit(store.notes_root)

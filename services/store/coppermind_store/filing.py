@@ -84,14 +84,36 @@ def remember_note(store, plan: dict, note) -> None:
     _save(store.control.store.state_dir / "filing" / f"{note.id}.json", plan)
 
 
+def filing_in_flight(store, note_id: str) -> bool:
+    """Whether filing has this note part way: its file may be between two paths."""
+    path = store.control.store.state_dir / "filing" / f"{note_id}.json"
+    if not path.exists():
+        return False
+    try:
+        return json.loads(path.read_bytes()).get("complete") is False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+# How a missing note's reason starts when its file vanished while it was being filed. That
+# is the one missing note left for its owner, and Admin knows it by these words.
+VANISHED = "File vanished between filing paths"
+
+
 def vanished_removal(store, row):
-    """A committed removal of a journaled origin proves a vanished move's removal."""
+    """A committed removal of a journaled origin proves a vanished move's removal.
+
+    Answers the removal, or else the reason to record on the missing row. Both are None
+    for a note with no filing in flight. A reason means filing had the note part way, so
+    only Git or its owner can say it is gone: lasting absence alone never removes it,
+    because the journal may hold the only bytes left of a move that went wrong.
+    """
     from coppermind_store.note_history import Removal
 
     path = store.control.store.state_dir / "filing" / f"{row.id}.json"
     if not path.exists():
         return None, None
-    reason = f"File vanished between filing paths; last known hash {row.content_hash}"
+    reason = f"{VANISHED}; last known hash {row.content_hash}"
     try:
         plan = json.loads(path.read_bytes())
         copies = plan.get("copies", [])

@@ -236,8 +236,10 @@ position on the way there.
 
 ## Deleting a note
 
-When Git records a note's removal, the store removes its own records in the same
-reconciliation pass, including the source bundles that have lost their opening
+When a note's file leaves the notes filesystem, the store removes its own records:
+in the same reconciliation pass once Git records the removal, and otherwise once the
+note has stayed absent for 15 minutes on complete scans. Neither happens unless a
+note the mirror already knew is still on disk to vouch for the notes filesystem. That includes the source bundles that have lost their opening
 note and all live citations. Nothing waits for a keep time or a manual clean-up.
 Git history is never written and is the safety net. See
 [data and settings](data-and-settings.md#deleting-a-note).

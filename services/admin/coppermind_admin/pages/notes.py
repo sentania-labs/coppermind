@@ -232,8 +232,8 @@ def router(wiring: Wiring) -> APIRouter:
             if note["kind"] == "missing":
                 return ui.item(
                     title,
-                    "Its file is no longer where it was, and Coppermind has no record of it "
-                    "being deleted.",
+                    "Its file disappeared just as Coppermind was filing it, so Coppermind "
+                    "cannot tell whether you deleted it or the filing went wrong.",
                     ui.go("See what to do", link, "primary"),
                 )
             if note["kind"] == "unreadable":
@@ -620,32 +620,24 @@ name="csrf" value="{{csrf}}">Save</button>
             top = ui.status(
                 "",
                 "Gone",
-                "Its file is no longer in your vault, and you said that is on purpose, so "
-                "Coppermind does not list it as a problem. If the file ever comes back, it is "
-                "an ordinary note again.",
+                "Its file is no longer in your vault, and you said that is on purpose. "
+                "Coppermind removes what it kept about it within a minute or two. Your "
+                "vault's Git history still holds its earlier versions.",
             )
-        elif stuck == "missing" and data.get("recent") and not data.get("can_restore"):
-            top = ui.status(
-                "",
-                "No longer in your vault",
-                "Its file left your vault a few minutes ago. If you deleted it on a phone or "
-                "computer, Coppermind confirms that within a few minutes and stops listing it. "
-                "If it was moved, it shows up again by itself.",
-            )
-        elif stuck == "missing":
-            gone = ui.btn("It is gone on purpose", f"{here}/gone", "", busy="Saving…")
+        elif stuck == "missing" and data.get("asks"):
             top = ui.status(
                 "bad",
-                "Missing",
-                "Its file is no longer where it was, and Coppermind has no record of it being "
-                "deleted. If you moved it out of the vault or a device has not synced yet, "
-                "it comes back by itself when the file returns."
+                "Disappeared while being filed",
+                "You marked this note reviewed, and its file disappeared just as Coppermind "
+                "was filing it. Coppermind cannot tell whether you deleted it or the filing "
+                "went wrong, so it is asking you. Any other note you delete in Obsidian is "
+                "removed without asking."
                 + (
-                    " Coppermind still has the last version it saw."
+                    " Coppermind kept the last version it saw."
                     if data.get("can_restore")
-                    else " Coppermind has no saved copy to bring back, so restore the file "
-                    "from a device or a backup. If you deleted it on purpose, say so here and "
-                    "Coppermind stops listing it."
+                    else " Coppermind has no copy it can bring back. If you still want the "
+                    "note, restore its file from a device or from your vault's Git history "
+                    "and it shows up again by itself."
                 ),
                 (
                     ui.btn(
@@ -658,7 +650,22 @@ name="csrf" value="{{csrf}}">Save</button>
                     if data.get("can_restore")
                     else ""
                 )
-                + gone,
+                + ui.btn("It is gone on purpose", f"{here}/gone", "", busy="Saving…"),
+            )
+        elif stuck == "missing":
+            top = ui.status(
+                "",
+                "No longer in your vault",
+                (
+                    "Its file left your vault a few minutes ago. "
+                    if data.get("recent")
+                    else "Its file is no longer in your vault. "
+                )
+                + "There is nothing for you to do. If you deleted it, Coppermind stops "
+                "keeping it by itself, within about 15 minutes. If it was moved, it shows up "
+                "again by itself. Coppermind waits longer only while it cannot see your "
+                "other notes either, so a vault that is still syncing is not mistaken for "
+                "one you emptied.",
             )
         elif stuck == "unreadable":
             top = ui.status(
@@ -746,8 +753,8 @@ name="csrf" value="{{csrf}}">Save</button>
         if result is not None:
             ctx.say(
                 "ok",
-                f'Noted. "{e(result["title"])}" is no longer listed as a problem. Nothing was '
-                "deleted by this.",
+                f'Noted. "{e(result["title"])}" is gone on purpose, and Coppermind is removing '
+                "what it kept about it.",
             )
             return ctx.go("/admin/notes")
         return ctx.go(model.note_path(identity))
