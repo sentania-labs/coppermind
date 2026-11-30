@@ -23,7 +23,7 @@ from coppermind_store.calendar_import import (
     CALENDAR_ID,
     CalendarEvent,
     CalendarImportError,
-    _differences,
+    differences,
 )
 from coppermind_store.calendar_worker import parse_bounded
 
@@ -288,6 +288,7 @@ class AdminCalendar:
                 },
                 "incoming": None,
                 "differs": "",
+                "differences": [],
             }
             if other is not None:
                 event, receipt = other
@@ -298,7 +299,13 @@ class AdminCalendar:
                     "file": receipt.export_filename or receipt.filename,
                     "added": receipt.received_at,
                 }
-                entry["differs"] = _differences(event, stored)
+                found = differences(event, stored)
+                if not found:
+                    # Recorded before copies were compared by what a person sees. Two
+                    # copies that show the same thing are one meeting, never a choice.
+                    continue
+                entry["differs"] = ", ".join(item.label for item in found)
+                entry["differences"] = [item.model_dump() for item in found]
             out.append(entry)
         return out
 
