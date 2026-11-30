@@ -14,7 +14,7 @@ writes the answers straight into it: `type` (`work` or `personal`), `account` (a
 heard, known or new; an account means a customer meeting, so the type is `work` unless the
 write-up said otherwise), `tags` (listed ones by their own spelling, new ones accepted unless
 tags are closed), `attendees` (the people whose voices were recognised and the people on the
-invitation of the meeting it matched) and the meeting itself. Each answer goes in only where
+invitation of the meeting it matched) the meeting itself, and `context` (worked out from who is there; see "Context" below). Each answer goes in only where
 you have not put something of your own: a blank, a value every note starts with (the default
 `type`), or a value Coppermind itself filled that you have not changed since. Coppermind keeps
 that last record in its own state, and nothing in the note or the companion shows it.

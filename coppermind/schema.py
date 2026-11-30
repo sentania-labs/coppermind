@@ -833,8 +833,8 @@ def context_key_definition() -> KeyDefinition:
     """Context says whether a note is internal, external or personal.
 
     It has no default: Coppermind works the value out for each note it writes (anyone outside
-    the owner's own email domains makes it external) and never gives a note a blind one. Nothing about it
-    holds a note back or decides where it files."""
+    the owner's own email domains makes it external) and never gives a note a blind one.
+    Nothing about it holds a note back or decides where it files."""
     return _context_key(default=None, work_only=False, wording="worked-out")
 
 
