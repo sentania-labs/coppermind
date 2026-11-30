@@ -805,11 +805,9 @@ in the tree, so do not read the absence as a decision to leave it out.
 ## Note deletion and recovery (working branch, not yet released)
 
 A complete reconciliation scan first follows IDs across paths. An absent note
-stays `missing` until Git contains a committed removal with the same identity
-and path, and that ID is absent from the current Git tree. The last-observed
-contents need not match: a note deleted by hand after an edit Git had not yet
-recorded is still deleted, and settles with no card, unless filing is in flight
-for it. An absent or disabled Git repository cannot establish a deletion. A
+stays `missing` until Git contains a committed removal with the same identity,
+path, and exact last-observed contents, and that ID is absent from the current
+Git tree. An absent or disabled Git repository cannot establish a deletion. A
 missing note leaves active search, review counts, filing, and path ownership;
 the listing API can filter it explicitly. A returning identity recovers
 automatically at its observed path, subject to the existing publication rules.

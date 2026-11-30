@@ -594,17 +594,8 @@ async def reconcile_once(
                     if observed is None:
                         removal = store.note_history.evidence(row.id, row.path, row.content_hash)
                         if removal is None:
-                            from coppermind_store.filing import (
-                                filing_in_flight,
-                                vanished_removal,
-                            )
+                            from coppermind_store.filing import vanished_removal
 
-                            if not filing_in_flight(store, row.id):
-                                # Deleted by hand after an edit Git had not yet recorded: the
-                                # file is gone from where it was and Git saw it go, which is a
-                                # deletion whatever the last bytes were.
-                                removal = store.note_history.removal_at(row.id, row.path)
-                        if removal is None:
                             removal, reason = vanished_removal(store, row)
                             if removal is None and reason:
                                 values = {
