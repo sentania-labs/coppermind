@@ -17,6 +17,7 @@ from coppermind.store_protocol import (
     SearchQuery,
     VersionConflict,
 )
+from tests.integration.by_hand import pass_and_wait
 from tests.integration.test_delete_once import commit, git
 
 
@@ -72,10 +73,13 @@ async def test_reviewed_accounts_create_companies_and_attendee_associations(stor
         for f in company.facts
         if f.evidence.note_id == note.id
     )
-    # The person's page names the company in plain text; the company has no page at all.
+    # The person's page names the company in plain text, and the company has a page of its
+    # own that says how it is recognised.
     person_page = (store.notes_root / person.path).read_text()
     assert fm.parse(person_page)[0]["company"] == ["Xcel Energy"]
-    assert not (store.notes_root / company.path).exists()
+    assert company.path == "Companies/Xcel Energy.md"
+    company_page = fm.parse((store.notes_root / company.path).read_text())[0]
+    assert company_page == {"aliases": [], "name": "Xcel Energy", "domains": ["xcelenergy.com"]}
     domain = next(f for f in company.facts if f.predicate == "domain")
     assert (domain.value, domain.evidence.note_id) == ("xcelenergy.com", note.id)
     await store.entities.refresh()
@@ -152,8 +156,10 @@ async def test_a_page_that_lost_its_marker_is_recovered_and_the_owners_edit_kept
     path.write_text(edited)
     await store.entities.refresh()
     written = path.read_text()
-    assert written.startswith(edited.rstrip("\n"))  # nothing the owner wrote is touched
-    assert written.endswith(marker)
+    # Nothing the owner wrote is touched, and the marker is back where it was: between their
+    # notes and the facts Coppermind keeps.
+    assert written == edited.replace("\n## Facts found", marker + "\n## Facts found", 1)
+    assert written.endswith("<!-- coppermind:end -->\nOwner edit at the end of the page\n")
     assert not (await store.entities.get(p["id"]))["problem"]
     await store.entities.refresh()
     assert path.read_text() == written
@@ -168,15 +174,21 @@ async def test_a_page_with_no_marker_that_is_not_theirs_is_left_alone_and_report
     assert (await store.entities.get(p["id"]))["problem"]
 
 
-async def test_a_page_has_nothing_generated_and_writing_after_the_marker_is_kept(store):
+async def test_a_page_lists_only_facts_and_writing_after_them_is_kept(store):
     p = await person(store)
     note = await reviewed_note(store)
     await claim(store, p, note)
     path = store.notes_root / p["path"]
     marker = dossier_marker(p["id"])
     text = path.read_text()
-    assert text.endswith("## Scott's Notes\n\n" + marker)
-    for generated in ("Coppermind's Notes", "### Facts", "Supporting notes", "Evidence"):
+    head, _, below = text.partition(marker)
+    assert head.endswith("## Scott's Notes\n\n")
+    assert below.startswith("\n## Facts found in meetings\n")
+    link = "[[" + note.path.removesuffix(".md") + "|Meeting]]"
+    assert f"- role: Engineer (1 Nov 2026, {link}) <!-- fact:" in below
+    assert below.endswith("<!-- coppermind:end -->\n")
+    # Facts only: the notes that mention someone are what Obsidian's backlinks are for.
+    for generated in ("Coppermind's Notes", "Relationships", "Supporting notes", "mentioned"):
         assert generated not in text
     # The end of the page is where anyone keeps typing: it is theirs, however it got there.
     path.write_text(text + "Typed after the marker.\n")
@@ -233,8 +245,7 @@ async def test_markerless_dossier_moved_outside_reserved_folders_is_not_claimed(
     old.write_text(old.read_text().replace(dossier_marker(p["id"]), ""))
     moved = store.notes_root / "Casey Moved.md"
     old.rename(moved)
-    await reconcile_once(store, full=True)
-    await store.entities.refresh()
+    await pass_and_wait(store)
     current = await store.entities.get(p["id"])
     assert current["path"] == p["path"] and current["retired_at"]
     assert dossier_marker(p["id"]) not in moved.read_text()
@@ -555,7 +566,10 @@ async def test_a_renamed_company_still_receives_notes_for_its_old_account_name(s
     assert "Xcel Energy" in companies[0].aliases
     met = [f for f in companies[0].facts if f.predicate == "met with" and f.state == "confirmed"]
     assert len(met) == 2
-    assert not (store.notes_root / "Companies").exists()
+    # The page keeps the file name it has; its properties say the new name and the old one.
+    page = fm.parse((store.notes_root / companies[0].path).read_text())[0]
+    assert (page["name"], page["aliases"]) == ("Xcel Energy Corp", ["Xcel Energy"])
+    assert [p.name for p in (store.notes_root / "Companies").iterdir()] == ["Xcel Energy.md"]
 
 
 async def test_unusable_account_value_does_not_stop_dossier_refresh(store):
@@ -584,7 +598,7 @@ async def test_trashed_dossier_page_is_not_treated_as_a_move(store):
     trash = store.notes_root / ".trash"
     trash.mkdir()
     old.rename(trash / old.name)
-    await store.entities.refresh()
+    await pass_and_wait(store)
     current = await store.entities.get(entity["id"])
     assert current["path"] == entity["path"]
     assert current["retired_at"]
@@ -822,7 +836,8 @@ async def test_identity_claims_correction_projection_and_recovery(store):
     path = store.notes_root / a["path"]
     marker = dossier_marker(a["id"])
     prefix = path.read_text().split(marker)[0] + "Personal writing stays byte for byte.\n\n"
-    path.write_text(prefix + marker)
+    path.write_text(prefix + marker + path.read_text().split(marker)[1])
+    a = await store.entities.get(a["id"])
     fact = next(f for f in a["facts"] if f["predicate"] == "role")
     await store.entities.change(
         a["id"],
@@ -841,7 +856,10 @@ async def test_identity_claims_correction_projection_and_recovery(store):
     corrections = [f for f in updated["facts"] if f["origin"] == "correction"]
     assert corrections[-1]["value"] == "Architect"
     assert not any(f["state"] == "confirmed" and f["value"] == "Engineer" for f in updated["facts"])
-    assert path.read_text() == prefix + marker  # the page never shows a fact, and keeps theirs
+    # Their writing is kept byte for byte, and below it the page says the fact as corrected.
+    assert path.read_text().split(marker)[0] == prefix
+    assert "- role: Architect <!-- fact:" in path.read_text().split(marker)[1]
+    assert "Engineer" not in path.read_text()
     # SQL is disposable. Rebuilding uses durable corrections without a model.
     async with store.session_factory() as session, session.begin():
         await session.execute(sa.delete(EntityRecord))
@@ -849,7 +867,7 @@ async def test_identity_claims_correction_projection_and_recovery(store):
     store.entities = EntityService(store)
     await store.entities.refresh()
     assert (await store.entities.get(a["id"]))["facts"] == updated["facts"]
-    assert path.read_text() == prefix + marker
+    assert path.read_text().split(marker)[0] == prefix
     with pytest.raises(VersionConflict):
         await store.entities.change(a["id"], EntityChange(version=1, action="rename", name="New"))
     current = await store.entities.get(a["id"])

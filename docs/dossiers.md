@@ -1,50 +1,103 @@
 # People and company dossiers
 
-Each person has a plain reference page in `People/`; a company has no page. Ordinary
+Each person has a page in `People/` and each company a page in `Companies/`. Ordinary
 reviewed notes continue to file under `{type}/{yyyy}/{yyyy-mm}/`. Names and
 aliases are searchable through the entity API. Two people can have the same
-name; exact email addresses and explicit identity decisions distinguish them.
-A company has its own identity, kept in the ledger and shown in Admin and the entity API, but it
-is never written as a page, because an account is a name to match and not a place to write. A
-reviewed note's explicit `account` creates or matches a company; an email domain never creates a
+name; exact email addresses and what you do to their pages distinguish them.
+A reviewed note's explicit `account` creates or matches a company; an email domain never creates a
 company, and only attaches to a company the account names.
 Email-only people get readable provisional names and retain their addresses as
 aliases. A fuller evidenced name can replace the provisional name.
 
-A person's page is the name, the properties that recognise them (`name`, `email`, `aliases`), the
-company they belong to (`company`, in plain words, never a link) and a Scott's Notes section for
-whatever you want to write. Nothing else is generated: no facts, no
-relationships and no list of supporting notes, because Obsidian's backlinks already list the notes
-that mention the person. What Coppermind has learned stays in the ledger and in search, and is
-read through the entity API and Admin's People list. Personal writing is retained when generated
-properties are refreshed. Keep the hidden marker when possible; a page that lost its marker ID
-is recovered at its own path. A page moved without its marker is
-found only inside `People/`, by an exact email, and only when one page matches. Notes elsewhere
-are never claimed, even when they share an email or name. Malformed or unrelated files are
-preserved and reported under Problems. Generated pages never overwrite an unrelated occupied path.
-Names can be changed through the API. Moving or renaming a page in Obsidian keeps
-its identity via the hidden `<!-- coppermind:dossier id=… -->` marker and adopts
-the chosen filename as its name. Legacy frontmatter IDs migrate into that marker. Legacy
-email-named pages migrate to readable filenames with journaled link updates for
-known references; collisions retain an identifier suffix. Git and Obsidian Sync
-may observe an intermediate state during this resumable per-file migration.
+## What a page is
 
-Pages an earlier release wrote are tidied, never rewritten in bulk. On the next pass a person's
-page loses the generated section below the marker (the Facts, Relationships, Interests and
-Supporting notes it held) and a `company` link Coppermind wrote becomes the company's name, and it
-keeps everything you wrote and every property you added or changed. Writing after the marker
-is writing like any other: a plain page has nothing generated there, so it is kept, and retiring or
-merging the person puts its message in front of your writing, never in its place. A company page is
-removed only when it is provably nothing but what Coppermind wrote: every property is one it projected
-and unchanged, no other property is there (`email` and `company` count as yours when you added them),
-and the text is exactly the title and the empty notes section. Anything else is left where it is as
-yours, Coppermind stops tending it, and deleting it later does not retire the company.
+A page has two parts, and it is plain which is whose.
+
+- **Your part** is everything above the hidden marker: the properties, the title and your own
+  notes under Scott's Notes. Coppermind never edits, reorders or removes what you write there.
+  It only keeps the properties that recognise the person or company in step with what it knows:
+  `name`, `aliases` and `email` on a person's page, with `company` in plain words;
+  `name`, `aliases` and `domains` on a company's.
+- **Facts found in meetings** comes after the marker. Coppermind keeps this list from your
+  reviewed notes: one short line per fact, with the date the note gives and a link to the note,
+  newest first. It lists facts only. The notes that mention someone are not listed, because
+  Obsidian's backlinks already show them.
+
+A page with nothing found yet has no second part at all. A fact you copy or reword in your own
+notes is yours and is left alone. To say a fact is wrong, delete its line: it is recorded as
+withdrawn, it stays gone, and the same note does not write it back. Rewrite a line in place and
+your wording replaces it. Anything you type after the list is kept as yours too, and so is
+anything you type in among the facts: it is handed back to you word for word, after the list.
+
+A company's page is the same shape, and it is where you keep what you know about a customer. If
+you already wrote a page for a company in `Companies/`, named for the company or one of its
+aliases, that page becomes the company's page. Coppermind adds the properties and the hidden
+marker and touches nothing else on it, your own heading and file name included. A `name` you had
+already written in its properties is the company's name from then on. If two companies could own
+the page, neither takes it. Every company Coppermind already knew gets its page on the first pass
+after an upgrade.
+
+## Correcting people and companies by hand
+
+Fix a person or a company where you read about them, in Obsidian. There is no screen for it.
+
+- **Rename.** Rename the page, or change `name` in its properties. Either one changes the name,
+  the title and the file name, and notes that linked the old file name are pointed at the new one.
+  The old name is kept as an alias so older notes still find them. If another page already has
+  the file name, the file keeps its old name until that page is gone.
+- **Add how they are recognised.** Add an address to `email` or a name to `aliases` (for a
+  company, a domain to `domains`). From then on a note that names that address or name lands on
+  this page. Take one off and it stops.
+- **Merge duplicates.** Keep one page, put the other pages' addresses or names on it, and delete
+  the other pages, in either order. Leave the addresses on the pages you delete: taking one off
+  a page says it was never theirs. The deleted ones fold into the page you kept: what was
+  known about them, the notes that linked to them and a person's saved voice all follow, and a
+  later note that names any of their addresses or names lands on the kept page. Two cases need
+  nothing added. A deleted page that had no address of its own folds into the one page you kept
+  that has its exact name. A deleted company folds into the one company you kept that shares an
+  email domain with it.
+- **Remove someone who should not be there.** Delete the page. A deleted page stays deleted:
+  a later note with the same address or the same exact name does not make it again. Put the
+  page back, from Obsidian's file recovery or your trash, and they are back.
+
+What Coppermind will not guess. An address you add that is still on another page is left
+with both people, exactly as they are. If it stays that way for a quarter of an hour, the page
+you edited gets one line saying so, with what to do, and you can delete the line. When a
+deleted page could belong to more than one page you kept, it is simply removed, and an address
+two kept pages both list goes to neither until you take it off one. Two people with the same
+name and their own addresses are never merged for the name alone.
+
+A deleted page is acted on about a quarter of an hour after it goes, not at once, and only on a
+pass that read the whole notes filesystem and found a note it already knew still there. That is
+the same rule a deleted note gets. An unmounted, emptied or half-delivered notes filesystem
+looks exactly like every page being deleted, so until that rule is met nobody is removed or
+merged and no page is written back. The same holds when every page in `People/`, or every page in
+`Companies/`, is missing at once while your other notes are there: that is a folder that did
+not arrive. What you change on a page is likewise taken in only on such a complete pass, and
+until then nothing writes over it. Do the two halves of a merge, the edit and the deletions,
+within that quarter hour and a saved voice follows; a page deleted longer ago than that has had
+its voice removed with it, and the rest still folds when you add its address or name later.
+
+Merging by hand changes nothing in your part of the page you kept but its properties; the facts
+list below it gains what was found about the pages that went. What you wrote on a page you
+deleted is gone with the page. Every merge is recorded with the facts and addresses that came
+across, and a split through the [agent API](#agent-api) takes those back out into a person of
+their own. A split does not move a saved voice back or change note links again.
+
+Keep the hidden marker when possible; a page that lost it is recovered at its own path. A
+person's page moved without its marker is found only inside `People/`, by an exact email, and
+only when one page matches. Notes elsewhere are never claimed, even when they share an email or
+name. Malformed or unrelated files are preserved and reported under Problems. Generated pages
+never overwrite an unrelated occupied path. Legacy frontmatter IDs migrate into the marker.
+Legacy email-named pages migrate to readable filenames with journaled link updates for known
+references; collisions retain an identifier suffix. Git and Obsidian Sync may observe an
+intermediate state while a file is renamed and its links are updated.
 
 Reviewed metadata contributes exact attendee emails, explicit account companies,
 attendee-to-company associations and explicit dossier wikilinks in list fields.
 Each attendee gets an "attended a meeting for" relationship to the company and the company a
-"met with" relationship to the attendee, both kept in the ledger and read through the entity API. Attending never sets a
-person's `company`.
+"met with" relationship to the attendee, both kept in the ledger and read through the entity API,
+not listed on either page. Attending never sets a person's `company`.
 
 A person's `company` is filled from their email domain when exactly one company holds it, or from an
 explicit evidenced `organization` fact. What you write in `company` always wins and is not
@@ -52,7 +105,7 @@ overwritten. A company's known email domains are kept as `domain` facts: when a 
 email domain with a whole DNS label equal to the normalized account name, for example
 `xcelenergy.com` or `xcel-energy.com` for Xcel Energy, the domain is recorded on the company as a
 `domain` fact with the note as evidence. Public mail domains such as `gmail.com` never qualify.
-Domains are corrected through the entity API; no page carries them.
+A company's page lists its domains in `domains`. Add or remove one there and that always wins.
 Existing reviewed notes contribute on refresh. The API also accepts evidenced prose claims from a
 reviewed note. All such claims count immediately; there is no proposed state.
 Each records the note ID, current hash, date, quotation and extraction version.
@@ -139,8 +192,8 @@ Filtering happens before ranking and paging.
 Entity snippets include only active facts, not withdrawn evidence.
 
 Admin's Dossiers view shows People, Companies, facts, relationships, interests
-and evidence for setup and repair. Daily reading, corrections and identity
-operations work through the agent API.
+and evidence for setup and repair. Daily reading and corrections work in Obsidian, on the
+pages, or through the agent API.
 
 ## Voice recognition
 
@@ -172,7 +225,8 @@ at once, and anyone already listed stays. Choosing someone else for a voice that
 named separates it from the first person for that recording, then attaches it to the second. A
 person's saved voice data can be deleted under Admin, Advanced, People and voices, after
 confirmation, so future recordings cannot be recognised from those signatures. Deleting a note or
-person also removes the corresponding data.
+person also removes the corresponding data. A person folded into another by hand is not deleted
+in that sense: their saved voice moves to the person you kept.
 
 Admin's People and voices page offers the recognition switch, each person's saved voice and
 person signature deletion. Signatures and their vectors stay private and are never returned in
@@ -192,9 +246,12 @@ API responses.
 
 ## Deletion and recovery
 
-Deleting a person's page in Obsidian retires the person at the next reconciliation, index rebuild
-or dossier change. It stays out of active queries and enrichment and is not recreated
-without an explicit restore. A retired dossier stays retired; nothing cleans it up later.
+Deleting a person's or a company's page in Obsidian removes them, or folds them into the page you
+kept, as described under [correcting by hand](#correcting-people-and-companies-by-hand). That
+happens on a complete reconciliation pass once the page has been gone for a quarter of an hour,
+never on an index rebuild or an API change. Someone removed stays out of active queries and
+enrichment and is not made again by a later note. Putting the page back, or an explicit restore
+through the API, brings them back. A retired dossier stays retired; nothing cleans it up later.
 Deleting a supporting note removes its quoted claims and context records at once. An
 automatic subject with no remaining support, independent correction or personal writing
 goes with its last supporting note. Minimal identity hashes suppress

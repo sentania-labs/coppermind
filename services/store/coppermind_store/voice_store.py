@@ -498,6 +498,40 @@ class VoiceStore:
         ]
         self._save(data)
 
+    def merge_person(self, source: str, target: str) -> None:
+        """One person's saved voice and appearances become another's.
+
+        For two pages that were the same person all along. Nothing is kept for someone whose
+        voice is never saved, and a recording already turned down for either stays turned
+        down.
+        """
+        data = self._load()
+        people = data["people"]
+        never = set(data.get("never", []))
+        moved = people.pop(source, None)
+        if moved and moved.get("signatures") and target not in never:
+            kept = people.setdefault(target, {"signatures": []}).setdefault("signatures", [])
+            kept.extend(s for s in moved["signatures"] if s not in kept)
+        old, new = "person:" + source, "person:" + target
+        for assignment in data.get("assignments", []):
+            for key in ("voice_id", "origin_id"):
+                if assignment.get(key) == old:
+                    assignment[key] = new
+        for item in data.get("deferred", []):
+            if item.get("assignment", {}).get("voice_id") == old:
+                item["assignment"]["voice_id"] = new
+            if item.get("person_id") == source:
+                item["person_id"] = target
+        rejections = []
+        for rejection in data.get("rejections", []):
+            if rejection["person_id"] == source:
+                rejection = {**rejection, "person_id": target}
+            if rejection not in rejections:
+                rejections.append(rejection)
+        data["rejections"] = rejections
+        data["never"] = sorted(never - {source})
+        self._save(data)
+
     def purge(self, person_ids: set[str], note_ids: set[str]) -> None:
         data = self._load()
         data["deferred"] = [

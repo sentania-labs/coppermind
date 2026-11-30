@@ -12,6 +12,7 @@ from coppermind_store.reconciler import reconcile_once
 
 from coppermind.entities import EntityChange, EntityInput
 from coppermind.store_protocol import CreateNote, IngestRequest, PatchFrontmatter
+from tests.integration.by_hand import pass_and_wait
 from tests.integration.test_context_enrichment import _fake_transcript, configure
 
 BODY = "Casey Doe (casey@example.test) works at Acme Company as an engineer and enjoys sailing."
@@ -280,7 +281,8 @@ async def test_review_extracts_projects_and_enriches_without_an_acceptance_step(
     assert {f.predicate for f in person.facts} == {"organization", "role", "interest", "mentioned"}
     assert all(f.evidence.note_hash == source.content_hash for f in person.facts)
     assert any(f.value == "sailing" for f in person.facts)  # learned, kept in the ledger
-    assert "sailing" not in (store.notes_root / person.path).read_text()  # and not on the page
+    # And listed on their page, under the part Coppermind keeps.
+    assert "- interest: sailing (" in (store.notes_root / person.path).read_text()
     await store.entities.create(EntityInput(kind="person", name="Unrelated Person"))
     note = await store.create_note(
         CreateNote(
@@ -1118,7 +1120,7 @@ async def test_a_retired_identity_in_a_note_does_not_block_the_other_people_in_i
         EntityInput(kind="person", name="Gone Person", emails=["gone@example.test"])
     )
     (store.notes_root / gone["path"]).unlink()
-    await store.entities.refresh()
+    await pass_and_wait(store)
     assert store.entities.load().entities[gone["id"]].retired_at is not None
     quotes = [
         "Gone Person (gone@example.test) enjoys hiking.",

@@ -14,7 +14,9 @@ import html
 import json
 import os
 import re
-from datetime import UTC, datetime
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -38,6 +40,7 @@ from coppermind.entities import (
     EntityQuery,
     Evidence,
     Fact,
+    Held,
 )
 from coppermind.ids import new_id
 from coppermind.naming import sanitize_stem
@@ -57,7 +60,43 @@ DELIMITER = "<!-- coppermind:dossier -->\n"
 MARKER = re.compile(r"(?m)^<!-- coppermind:dossier(?: id=([A-Za-z0-9_-]*))? -->\r?\n")
 WIKI_TARGET = re.compile(r"!?\[\[([^\]#|\\]+)")
 FACT_LINE = re.compile(r"^- (.*?) <!-- fact:([A-Za-z0-9_-]+) -->$", re.MULTILINE)
+# A line Coppermind says once about an address it did not move. Its owner may delete it.
+ABOUT_LINE = re.compile(r"^.* <!-- about:(\S+) -->$", re.MULTILINE)
+# Where what Coppermind keeps below the marker ends. Everything after it is the owner's.
+BLOCK_END = "<!-- coppermind:end -->\n"
+FACTS_HEADING = "## Facts found in meetings"
+FACTS_NOTE = (
+    "*Coppermind keeps this list from your reviewed notes. Delete a line to say a fact is "
+    "wrong, and it stays gone. Everything above this section is yours.*"
+)
+# What the ledger keeps to find notes and match accounts by. Obsidian's backlinks already list
+# the notes, and the properties already show the domains and the company.
+BOOKKEEPING = frozenset({"mentioned", "attended a meeting for", "met with", "domain"})
 FOLDERS = ("People", "Companies")
+
+
+@dataclass(frozen=True)
+class Watch:
+    """What one complete pass over the notes filesystem lets a page's absence mean.
+
+    Only the reconciler makes one, and only for a pass that read every changed file. Without
+    one nothing is concluded from a page that is not there, and nothing its owner wrote on a
+    page is acted on: an unmounted, emptied or half-delivered notes filesystem looks exactly
+    like every page having been deleted.
+    """
+
+    present_since: datetime
+    now: datetime
+    wait: timedelta
+    confirmed: Callable[[datetime], bool]
+
+    def gone(self, since: datetime) -> bool:
+        """Whether a page absent since then may be taken as deleted by its owner."""
+        return self.confirmed(since)
+
+    def stood(self, since: datetime) -> bool:
+        """Whether something first seen then has stayed that way long enough to speak of."""
+        return self.now - since >= self.wait
 
 
 def dossier_marker(identity: str) -> str:
@@ -76,6 +115,11 @@ def dossier_parts(text: str, entity: Entity) -> tuple[str, str]:
         return text[: found.start()], text[found.end() :]
     if entity.generated and text.endswith(entity.generated):
         return text[: -len(entity.generated)], entity.generated
+    if entity.generated and BLOCK_END in entity.generated and text.count(entity.generated) == 1:
+        # The part Coppermind keeps is intact and says where it ends, so what follows it is
+        # its owner's writing and the marker belongs just before it.
+        at = text.index(entity.generated)
+        return text[:at], text[at:]
     if entity.generated == "":
         # A plain page has nothing generated below its marker to recognise it by, so a page
         # that lost the marker is its entity's own only when its properties say so.
@@ -99,6 +143,11 @@ def split_block(entity: Entity, block: str) -> tuple[str, str]:
     written = entity.generated
     if written is None:
         return block, ""
+    end = block.find(BLOCK_END)
+    if end >= 0:
+        # What Coppermind keeps says where it ends, so an edit inside it is never mistaken for
+        # the owner's writing after it, and their writing is never read as an edit to it.
+        return block[: end + len(BLOCK_END)], block[end + len(BLOCK_END) :]
     if block.startswith(written):
         return written, block[len(written) :]
     return block, ""
@@ -207,7 +256,17 @@ def safe_path(root: Path, relative: str) -> Path:
 
 def public(entity: Entity) -> dict[str, Any]:
     return entity.model_dump(
-        mode="json", exclude={"generated", "pending", "projection_fields", "page_move"}
+        mode="json",
+        exclude={
+            "generated",
+            "pending",
+            "projection_fields",
+            "page_move",
+            "absent_since",
+            "page_deleted",
+            "follow_name",
+            "held",
+        },
     )
 
 
@@ -270,8 +329,10 @@ def properties(
         "aliases": entity.aliases,
         "name": entity.name,
     }
-    if entity.emails:
-        result["email"] = entity.emails
+    # An address the page lists that another page still has stays where its owner typed it.
+    emails = sorted({*entity.emails, *entity.held})
+    if emails:
+        result["email"] = emails
     if entity.kind == "company":
         result["domains"] = company_domains(entity, ledger)
     if entity.kind == "person":
@@ -311,18 +372,48 @@ def owner_wrote(head: str) -> bool:
     return bool(set(fields) - GENERATED_KEYS) or bool(rest.strip())
 
 
-def regenerate(entity: Entity, head: str) -> str:
-    fields, body = fm.parse(head)
+def regenerate(entity: Entity, head: str, prior: dict[str, object]) -> str:
+    """Make the title say the name, when the title is one Coppermind wrote.
+
+    A title that is not the name Coppermind last wrote there is its owner's own heading, on a
+    page they wrote or changed, and stays as it is.
+    """
+    _, body = fm.parse(head)
     title = TITLE.match(body)
-    wanted = f"# {label(entity.name)}\n\n"
-    if fields.get("aliases") == entity.aliases and (
-        title is None or title.group(0).strip() == wanted.strip()
-    ):
+    if title is None:
         return head
-    patched = fm.replace_value_in_place(head, "aliases", entity.aliases) or head
-    _, body = fm.split(patched)
-    front = patched[: len(patched) - len(body)]
-    return front + (wanted + body[title.end() :] if title else body)
+    written = prior.get("name")
+    current = title.group(0).strip()
+    wanted = f"# {label(entity.name)}"
+    if current == wanted or not isinstance(written, str) or current != f"# {label(written)}":
+        return head
+    return head[: len(head) - len(body)] + wanted + "\n\n" + body[title.end() :]
+
+
+def listed(fields: dict[str, Any], key: str) -> builtins.list[str] | None:
+    """A list property as its owner wrote it, or None when the page does not say."""
+    value = fields.get(key)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return None
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def members(key: str, value: object) -> set[str]:
+    """What a list property holds, whatever order or letter case its owner typed it in."""
+    items = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    found = {item.strip() for item in items if isinstance(item, str) and item.strip()}
+    if key == "email":
+        return {email(item) or item for item in found}
+    if key == "domains":
+        return {item.lower() for item in found}
+    return found
+
+
+# What the owner corrects on the page and Coppermind reads back, so the page and the ledger
+# say the same thing and the page is only rewritten when they do not.
+READ_BACK = frozenset({"email", "aliases", "domains"})
 
 
 def remove_legacy_identity(head: str, entity: Entity) -> str:
@@ -357,6 +448,88 @@ def active_facts(entity: Entity, ledger: EntityLedger) -> list[Fact]:
     ]
 
 
+def fact_text(fact: Fact) -> str:
+    value = label(fact.value)
+    return value if fact.predicate == "note" else f"{label(fact.predicate)}: {value}"
+
+
+def day(value: str) -> str:
+    try:
+        found = date.fromisoformat(value[:10])
+    except ValueError:
+        return ""
+    return f"{found.day} {found:%b %Y}"
+
+
+def fact_source(fact: Fact) -> str:
+    """When the note says it happened and which note said it, after the fact itself."""
+    parts = [day(fact.evidence.date)]
+    if fact.evidence.note_id:
+        target = fact.evidence.path.removesuffix(".md")
+        name = re.sub(r"[\[\]|#^]", " ", Path(target).name).strip()
+        parts.append(f"[[{target}|{name}]]" if name else f"[[{target}]]")
+    parts = [part for part in parts if part]
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+def facts_shown(entity: Entity, ledger: EntityLedger) -> builtins.list[Fact]:
+    """What a page lists under Facts found in meetings, newest first."""
+    shown = [
+        fact
+        for fact in active_facts(entity, ledger)
+        if fact.predicate not in BOOKKEEPING
+        # A person's company is already a property at the top of their page.
+        and not (
+            fact.predicate == "organization"
+            and fact.target
+            and ledger.entities[fact.target].kind == "company"
+        )
+    ]
+    return sorted(
+        shown,
+        key=lambda f: (day(f.evidence.date) and f.evidence.date[:10], f.created_at),
+        reverse=True,
+    )
+
+
+def holder(ledger: EntityLedger, entity: Entity, address: str) -> Entity | None:
+    """The other person whose page lists this address too."""
+    return next(
+        (
+            other
+            for other in ledger.entities.values()
+            if other.id != entity.id
+            and not other.redirect
+            and not other.retired_at
+            and (address in other.emails or address in other.held)
+        ),
+        None,
+    )
+
+
+def about_line(address: str, other: Entity) -> str:
+    return (
+        f"{label(address)} is also on [[{other.path.removesuffix('.md')}]], so Coppermind left "
+        "both people as they are. Same person: delete the page you do not want, and this page "
+        "takes over what it knew. Different people: take the address off one of the two pages. "
+        f"You can delete this line. <!-- about:{address} -->"
+    )
+
+
+def kept_block(entity: Entity, ledger: EntityLedger) -> str:
+    """What Coppermind keeps below the marker: anything it has to say once, then the facts."""
+    lines: builtins.list[str] = []
+    for address, held in sorted(entity.held.items()):
+        other = holder(ledger, entity, address)
+        if held.said and not held.dismissed and other is not None:
+            lines += ["", about_line(address, other)]
+    facts = facts_shown(entity, ledger)
+    if facts:
+        lines += ["", FACTS_HEADING, "", FACTS_NOTE, ""]
+        lines += [f"- {fact_text(f)}{fact_source(f)} <!-- fact:{f.id} -->" for f in facts]
+    return "\n".join(lines) + "\n" + BLOCK_END if lines else ""
+
+
 def render(entity: Entity, ledger: EntityLedger, *, search: bool = False) -> str:
     if entity.retired_at:
         return "\nRetired dossier. Restore through the entities API to use it again.\n"
@@ -366,10 +539,10 @@ def render(entity: Entity, ledger: EntityLedger, *, search: bool = False) -> str
             f"\nSee [[{target.path.removesuffix('.md')}]].\n" if target else "\nRetired identity.\n"
         )
     if not search:
-        # A page is plain: the name, how to recognise the person, and room for the owner's own
-        # notes. What Coppermind learned is kept in the ledger and shown in the dossier lists,
-        # and Obsidian's backlinks already list the notes that mention the person.
-        return ""
+        # A page has two parts. Its owner's own notes are above the marker and are never
+        # touched. Below it Coppermind keeps the facts it found in reviewed notes, and nothing
+        # else: Obsidian's backlinks already list the notes that mention the subject.
+        return kept_block(entity, ledger)
     lines = ["", "## Coppermind's Notes", ""]
     if entity.aliases:
         lines.extend(["Aliases: " + ", ".join(label(a) for a in entity.aliases), ""])
@@ -411,6 +584,14 @@ class EntityService:
         self.store = store
         self.root = store.control.store.state_dir / "entities"
         self.lock = asyncio.Lock()
+        # Pages already looked for across the notes filesystem since they went absent.
+        self._searched: set[str] = set()
+        # Whose page properties this pass has taken in, so the page may be brought in step.
+        self._taken: set[str] = set()
+        # What each page's owner typed inside the part Coppermind keeps, to hand back to them.
+        self._strays: dict[str, str] = {}
+        # Domains typed onto a company's page on this pass.
+        self._typed: dict[str, set[str]] = {}
 
     def load(self) -> EntityLedger:
         try:
@@ -509,16 +690,33 @@ class EntityService:
         entity.facts.append(fact)
         return fact
 
-    def observe(self, ledger: EntityLedger, entity: Entity) -> bytes | None:
+    def observe(
+        self,
+        ledger: EntityLedger,
+        entity: Entity,
+        watch: Watch | None = None,
+        pages: dict[str, dict[str, Any]] | None = None,
+    ) -> bytes | None:
+        """Read a page and take in what its owner changed on it.
+
+        `pages` collects what each page's properties say, for `read_back` to compare across
+        pages once all of them are read. A page that is not there is only noted, and only on
+        a pass with a `watch`: what its absence means is decided in `settle`.
+        """
         path = safe_path(self.store.notes_root, entity.path)
         if not path.exists():
-            if entity.generated is not None and not entity.retired_at:
-                entity.retired_at = datetime.now(UTC)
-                from coppermind_store.voice_store import VoiceStore
-
-                VoiceStore(self.store.context).purge({entity.id}, set())
-                self.receipt(ledger, entity, "page deleted")
+            if (
+                watch is not None
+                and entity.generated is not None
+                and not entity.retired_at
+                and not entity.redirect
+                and entity.absent_since is None
+            ):
+                # Last known present when the previous complete pass began.
+                entity.absent_since = watch.present_since
             return None
+        entity.absent_since = None
+        self._searched.discard(entity.id)
         raw = path.read_bytes()
         text = raw.decode("utf-8")
         if "\0" in text:
@@ -528,7 +726,13 @@ class EntityService:
         if legacy_id and legacy_id != entity.id:
             raise ValueError("dossier frontmatter belongs to another entity")
         head, block = dossier_parts(text, entity)
+        if entity.retired_at and entity.page_deleted and not entity.redirect:
+            # Its owner put the page back, which is how they say the deletion was a mistake.
+            entity.retired_at, entity.page_deleted = None, False
+            self.receipt(ledger, entity, "page restored")
         prior = entity.projection_fields or {}
+        if pages is not None:
+            pages[entity.id] = fields
         name = fields.get("name")
         if (
             isinstance(name, str)
@@ -537,12 +741,19 @@ class EntityService:
             and name != entity.name
         ):
             rename(entity, name)
+            # The file takes the name its owner typed, so the two never disagree. A page its
+            # owner wrote before Coppermind knew it keeps the file name they gave it.
+            entity.follow_name = bool(prior)
             self.receipt(ledger, entity, "page name")
-        listed = fields.get("domains")
-        if entity.kind == "company" and isinstance(listed, list) and listed != prior.get("domains"):
+        domains = fields.get("domains")
+        if (
+            entity.kind == "company"
+            and isinstance(domains, list)
+            and domains != prior.get("domains")
+        ):
             wanted = {
                 item.strip().lower()
-                for item in listed
+                for item in domains
                 if isinstance(item, str) and DOMAIN.fullmatch(item.strip().lower())
             }
             held = {f.value for f in active_facts(entity, ledger) if f.predicate == "domain"}
@@ -551,6 +762,7 @@ class EntityService:
             added = sorted(wanted - held - shown)
             for value in added:
                 self.correction(entity, "domain", value, raw)
+            self._typed[entity.id] = set(added)
             removed = [
                 fact
                 for fact in entity.facts
@@ -563,17 +775,23 @@ class EntityService:
                 fact.state, fact.withdrawn_for = "withdrawn", None
             if added or removed:
                 self.receipt(ledger, entity, "page domains")
-        # A plain page generates nothing, so whatever follows its marker is the owner's, kept as
-        # it is: the end of the page is where anyone clicks to keep writing.
         if entity.pending is not None and (
             block == entity.pending or (entity.pending and block.startswith(entity.pending))
         ):
             entity.generated, entity.pending = entity.pending, None
+        # What follows the part Coppermind keeps is the owner's, kept as it is: the end of the
+        # page is where anyone clicks to keep writing.
         written, tail = split_block(entity, block)
         entity.personal = owner_wrote(head) or bool(tail.strip())
         if entity.generated and written != entity.generated:
+            # A line Coppermind said once and its owner deleted is not said again.
+            for address in set(ABOUT_LINE.findall(entity.generated)) - set(
+                ABOUT_LINE.findall(written)
+            ):
+                if address in entity.held:
+                    entity.held[address].dismissed = True
             old = {identity: text for text, identity in FACT_LINE.findall(entity.generated)}
-            changed = {identity: text for text, identity in FACT_LINE.findall(block)}
+            changed = {identity: text for text, identity in FACT_LINE.findall(written)}
             for fact in list(entity.facts):
                 if fact.id not in old or fact.state != "confirmed":
                     continue
@@ -581,30 +799,62 @@ class EntityService:
                 if line == old[fact.id]:
                     continue
                 if line is None:
+                    # Deleting a line is how its owner says the fact is wrong. It stays gone:
+                    # the same note never writes it back.
                     fact.state = "withdrawn"
                     fact.withdrawn_for = None
-                else:
-                    predicate, sep, value = html.unescape(line).partition(": ")
-                    self.correction(
-                        entity,
-                        predicate if sep else "note",
-                        value if sep else predicate,
-                        raw,
-                        fact,
-                        fact.target,
-                    )
-            # Changes outside recognized fact lines are also the owner's writing.
-            # Record the edited lines, without turning generated evidence into claims.
+                    continue
+                # A rewritten line is the fact as its owner says it. What follows the fact,
+                # the date and the note it came from, is not part of what they claim.
+                was = html.unescape(old[fact.id])
+                claim = html.unescape(line)
+                stated = html.unescape(fact_text(fact))
+                source = was[len(stated) :] if was.startswith(stated) else ""
+                if source and claim.endswith(source):
+                    claim = claim[: -len(source)]
+                if claim.strip() == stated.strip() or not claim.strip():
+                    continue
+                predicate, sep, value = claim.strip().partition(": ")
+                self.correction(
+                    entity,
+                    predicate if sep else "note",
+                    value if sep else predicate,
+                    raw,
+                    fact,
+                    fact.target,
+                )
+            # Anything else typed inside the part Coppermind keeps is its owner's writing.
             old_lines = set(entity.generated.splitlines())
-            additions = [
-                line
-                for line in block.splitlines()
-                if line.strip() and line not in old_lines and not FACT_LINE.fullmatch(line)
-            ]
-            if additions:
-                self.correction(entity, "note", "\n".join(additions), raw)
-            entity.generated, entity.pending = block, None
+            strays: builtins.list[str] = []
+            gap = False
+            for line in written.splitlines():
+                if not line.strip():
+                    gap = bool(strays)  # A blank line between two of their own lines stays.
+                elif (
+                    line in old_lines
+                    or line in {FACTS_HEADING, FACTS_NOTE, BLOCK_END.strip()}
+                    or FACT_LINE.fullmatch(line)
+                    or ABOUT_LINE.fullmatch(line)
+                ):
+                    gap = False
+                else:
+                    strays += ([""] if gap else []) + [line]
+                    gap = False
             self.receipt(ledger, entity, "page correction", note_hash=content_hash(raw))
+            if BLOCK_END in entity.generated:
+                if strays:
+                    # It is handed back to them word for word, after the part Coppermind
+                    # keeps, when the page is next written. Until that write lands the page
+                    # is read the same way again, so a failed write loses nothing.
+                    self._strays[entity.id] = "\n".join(strays) + "\n"
+                    return raw
+            elif strays:
+                # An older page's message (retired, merged): their line is kept as a fact of
+                # theirs, in their words.
+                self.correction(
+                    entity, "note", "\n".join(line for line in strays if line.strip()), raw
+                )
+            entity.generated, entity.pending = written, None
         return raw
 
     def prefix(
@@ -617,25 +867,30 @@ class EntityService:
         if raw is None:
             return header(entity, ledger, owners)
         head, _ = dossier_parts(raw.decode(), entity)
-        head = remove_legacy_identity(head, entity)
-        head = regenerate(entity, head)
-        fields, _ = fm.parse(head)
         prior = entity.projection_fields or {}
-        wanted = properties(entity, ledger, owners)
-        patch = {
-            key: value
-            for key, value in wanted.items()
-            if (key not in fields and key not in prior)
-            or (
-                key in fields and (key == "domains" or (key in prior and fields[key] == prior[key]))
-            )
-        }
-        for key, value in patch.items():
+        head = remove_legacy_identity(head, entity)
+        head = regenerate(entity, head, prior)
+        fields, body = fm.parse(head)
+        for key, value in properties(entity, ledger, owners).items():
             if key not in fields:
-                head = fm.fill_missing(head, {key: value})
-            elif fields[key] != value:
+                # Filled in only on a page that never had it. Deleted by its owner, it stays
+                # deleted.
+                if key not in prior:
+                    head = fm.fill_missing(head, {key: value})
+            elif key in READ_BACK:
+                # The page may already say this in its owner's own order and spelling. And
+                # what its owner has just changed there is theirs until a complete pass has
+                # taken it in: any other pass would put the old list back over their edit.
+                taken = key == "domains" or entity.id in self._taken
+                untouched = key in prior and members(key, fields[key]) == members(key, prior[key])
+                if (taken or untouched) and members(key, fields[key]) != members(key, value):
+                    head = fm.replace_value_in_place(head, key, value) or head
+            elif key in prior and fields[key] == prior[key] and fields[key] != value:
                 head = fm.replace_value_in_place(head, key, value) or head
-        if "## Scott's Notes" not in head:
+        title = TITLE.match(body)
+        if not (body[title.end() :] if title else body).strip():
+            # An empty page gets the heading that says where to write. A page with writing
+            # on it is all its owner's above the marker, and gets nothing added among it.
             head += "\n## Scott's Notes\n\n"
         if head and not head.endswith("\n"):
             head += "\n"
@@ -651,7 +906,11 @@ class EntityService:
         fields, _ = fm.parse(written.decode())
         held = dict(entity.projection_fields or {})
         for key, value in properties(entity, ledger, owners).items():
-            if fields.get(key) == value:
+            if fields.get(key) == value or (
+                key in READ_BACK
+                and key in fields
+                and members(key, fields[key]) == members(key, value)
+            ):
                 held[key] = value
         return held
 
@@ -662,8 +921,6 @@ class EntityService:
         seen: dict[str, bytes | None] | None = None,
         owners: dict[str, set[str]] | None = None,
     ) -> None:
-        if entity.kind == "company":
-            return  # A company has no page: it is a name and an account, not a place to write.
         owners = domain_owners(ledger) if owners is None else owners
         try:
             if seen is not None and entity.id in seen:
@@ -672,10 +929,14 @@ class EntityService:
                 raw = self.observe(ledger, entity)
                 if seen is not None:
                     seen[entity.id] = raw
-            if entity.retired_at and raw is None:
+            if raw is None and (
+                entity.retired_at or entity.redirect or entity.generated is not None
+            ):
+                # A page that was written once and is not there is never written again: its
+                # owner deleted it, or the notes filesystem is not all there.
                 return
             block = render(entity, ledger)
-            below = block
+            below = block + self._strays.pop(entity.id, "")
             if raw is not None:
                 # Whatever the owner wrote after the marker stays, after what is generated:
                 # a retirement or a merge adds its message in front of it, never in its place.
@@ -1032,23 +1293,40 @@ class EntityService:
                     old_stem == f"{sanitize_stem(address)[:90]} {entity.id}"
                     for address in entity.emails
                 )
-                if not legacy or any(
-                    receipt.get("entity_id") == entity.id and receipt.get("action") == "page moved"
-                    for receipt in ledger.receipts
+                if not entity.follow_name and (
+                    not legacy
+                    or any(
+                        receipt.get("entity_id") == entity.id
+                        and receipt.get("action") == "page moved"
+                        for receipt in ledger.receipts
+                    )
                 ):
                     continue
-                folder = "People" if entity.kind == "person" else "Companies"
                 stem = sanitize_stem(entity.name)[:90]
                 while len(stem.encode("utf-8")) > 210:
                     stem = stem[:-1]
+                # A page keeps the folder its owner has it in; only its name changes.
+                parent = Path(entity.path).parent.as_posix()
+                own = "People" if entity.kind == "person" else "Companies"
+                folder = parent if entity.follow_name else own
                 new = f"{folder}/{stem}.md"
-                if (
+                taken = (
                     any(
-                        e.id != entity.id and e.path.casefold() == new.casefold()
+                        e.id != entity.id
+                        and e.path.casefold() == new.casefold()
+                        # A page folded into this one has given its name up to it.
+                        and not (entity.follow_name and self.resolved(ledger, e) is entity)
                         for e in ledger.entities.values()
                     )
                     or safe_path(self.store.notes_root, new).exists()
-                ):
+                )
+                if entity.follow_name:
+                    if new.casefold() == entity.path.casefold():
+                        entity.follow_name = False  # Already named for what the page says.
+                        continue
+                    if taken or entity.generated is None:
+                        continue  # Another page has that name for now. Tried again each pass.
+                elif taken:
                     new = f"{folder}/{stem} {entity.id}.md"
                 old_file = safe_path(self.store.notes_root, entity.path)
                 if not old_file.exists():
@@ -1092,6 +1370,7 @@ class EntityService:
                     "notes": notes,
                     "dossiers": dossiers,
                     "snapshots": {},
+                    "follow": entity.follow_name,
                 }
                 self.save(ledger)
                 self.move_checkpoint("intent")
@@ -1100,6 +1379,46 @@ class EntityService:
             old_file = safe_path(self.store.notes_root, old)
             new_file = safe_path(self.store.notes_root, new)
             original = base64.b64decode(plan["original"], validate=True)
+            follow = bool(plan.get("follow"))
+            if follow:
+                # Its owner renamed the page a moment ago and may well still be typing in it.
+                # Whatever they wrote in either copy since the move began goes with it, and
+                # nothing they do can leave the move stuck.
+                was = old_file.read_bytes() if old_file.exists() else None
+                now = new_file.read_bytes() if new_file.exists() else None
+                if was is None and now is None:
+                    entity.page_move = None  # Deleted meanwhile: judged as any missing page.
+                    self.save(ledger)
+                    continue
+                if now is None or was == now:
+                    assert was is not None
+                    carried = was  # Not copied yet, or both copies say the same.
+                elif was is None:
+                    carried = now  # The old copy is already gone.
+                elif was == original:
+                    # They wrote in the new copy. The old one holds nothing the new one lacks,
+                    # and goes first so no later pass can mistake it for the newer of the two.
+                    old_file.unlink()
+                    sync_directory(old_file.parent)
+                    carried = now
+                elif now == original:
+                    # They wrote in the old copy after it was copied: the new one takes it.
+                    staged = stage_bytes(new_file, was)
+                    try:
+                        commit_staged(staged, new_file)
+                    finally:
+                        staged.unlink(missing_ok=True)
+                    carried = was
+                else:
+                    entity.problem = (
+                        "This page was changed in both copies while it was being renamed; "
+                        "keep one and delete the other"
+                    )
+                    continue
+                if carried != original:
+                    original = carried
+                    plan["original"] = base64.b64encode(original).decode()
+                    self.save(ledger)
             if not new_file.exists():
                 if not old_file.exists() or old_file.read_bytes() != original:
                     entity.problem = (
@@ -1124,13 +1443,18 @@ class EntityService:
             )
             if old_file.exists():
                 if old_file.read_bytes() != original or new_file.read_bytes() != original:
+                    if follow:
+                        continue  # Typed in again just now: carried across on the next pass.
                     entity.problem = "Dossier changed during its move; resolve the copies"
                     continue
                 old_file.unlink()
                 sync_directory(old_file.parent)
             self.move_checkpoint("remove")
             entity.path, entity.page_move, entity.problem = new, None, None
-            self.receipt(ledger, entity, "email page migrated", old_path=old)
+            followed, entity.follow_name = entity.follow_name, False
+            self.receipt(
+                ledger, entity, "page renamed" if followed else "email page migrated", old_path=old
+            )
             self.save(ledger)
             self.move_checkpoint("complete")
         return blocked
@@ -1289,50 +1613,475 @@ class EntityService:
                 other.generated = new_block
                 self.save(ledger)
 
-    def retire_company_pages(self, ledger: EntityLedger) -> None:
-        """Stop keeping a page for each company, and remove the ones Coppermind wrote.
+    def adopt_company_pages(self, ledger: EntityLedger) -> None:
+        """Give each company that has no page of its own the page its owner already wrote.
 
-        A page goes only when it is still exactly what Coppermind wrote: its marker is there,
-        the owner added nothing above or below it, and no property of theirs sits in it. A page
-        the owner wrote in is left where it is, as theirs; Coppermind stops tending it either
-        way, so deleting it later does not retire the company.
+        A company gets a page in `Companies/`. Where its owner already keeps one, named for
+        the company or one of its aliases, that page becomes the company's: it gets the hidden
+        marker at its end and nothing else is touched, so everything on it stays the owner's.
+        One page and one company have to match each other and nothing else, or nothing is
+        claimed and the company is given a page of its own beside it.
         """
-        for entity in ledger.entities.values():
-            if entity.kind != "company" or entity.generated is None:
+        waiting = [
+            e
+            for e in ledger.entities.values()
+            if e.kind == "company" and e.generated is None and not e.retired_at and not e.redirect
+        ]
+        if not waiting:
+            return
+        folder = safe_path(self.store.notes_root, "Companies")
+        taken = {e.path.casefold() for e in ledger.entities.values() if e.generated is not None}
+        candidates: dict[str, tuple[str, Any, set[str]]] = {}
+        if folder.is_dir():
+            for path in sorted(folder.rglob("*.md")):
+                relative = path.relative_to(self.store.notes_root).as_posix()
+                if path.is_symlink() or not path.is_file() or relative.casefold() in taken:
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                    fields, _ = fm.parse(text)
+                except (OSError, UnicodeError, fm.FrontmatterError):
+                    continue
+                markers = builtins.list(MARKER.finditer(text))
+                if len(markers) > 1 or "\0" in text:
+                    continue
+                names = {path.stem.casefold()}
+                if isinstance(fields.get("name"), str):
+                    names.add(fields["name"].strip().casefold())
+                # None: no marker at all. "": a marker from before markers carried an id,
+                # whose page says whose it is in its properties, if it says at all.
+                marker = (markers[0].group(1) or fields.get("entity_id") or "") if markers else None
+                if not markers and fields.get("entity_id"):
+                    continue  # An older page of some other subject: not a page to claim.
+                candidates[relative] = (text, marker, names)
+        claims: dict[str, builtins.list[Entity]] = {}
+        for entity in waiting:
+            names = {entity.name.casefold(), *(a.casefold() for a in entity.aliases)}
+            own = [r for r, (_, marker, _) in candidates.items() if marker == entity.id]
+            for relative in own or [
+                r
+                for r, (_, marker, found) in candidates.items()
+                if not marker and (r == entity.path or found & names)
+            ]:
+                claims.setdefault(relative, []).append(entity)
+        for relative, claimants in claims.items():
+            entity = claimants[0]
+            if len(claimants) > 1 or sum(entity in found for found in claims.values()) > 1:
                 continue
+            text, marker, _ = candidates[relative]
+            path = safe_path(self.store.notes_root, relative)
             try:
-                path = safe_path(self.store.notes_root, entity.path)
-                text = path.read_text() if path.is_file() else None
-                ours = False
-                if text is not None:
-                    head, block = dossier_parts(text, entity)
-                    fields, body = fm.parse(head)
-                    projected = entity.projection_fields
-                    # Provably nothing but what Coppermind wrote: every property is one it
-                    # projected and unchanged, no other property is there (whatever its name),
-                    # and every line of text is the title and the empty notes section. In doubt,
-                    # the page stays.
-                    title = label(str((projected or {}).get("name", "")))
-                    ours = (
-                        projected is not None
-                        and block == entity.generated
-                        and fields == projected
-                        and body == f"# {title}\n\n## Scott's Notes\n\n"
-                    )
-                if ours:
-                    path.unlink()
-                    sync_directory(path.parent)
-            except (OSError, ValueError, UnicodeError, fm.FrontmatterError):
-                continue  # unreadable or unclear: not ours to remove, and not retired for it
-            entity.generated = entity.pending = entity.projection_fields = None
-            entity.problem = None
-            self.receipt(
-                ledger, entity, "page removed" if text is not None and ours else "page released"
-            )
+                if marker is None:
+                    wanted = text + ("" if text.endswith("\n") or not text else "\n")
+                    staged = stage_bytes(path, (wanted + dossier_marker(entity.id)).encode())
+                    try:
+                        if path.read_bytes() != text.encode():
+                            continue  # Its owner is writing in it right now. Next pass.
+                        commit_staged(staged, path)
+                    finally:
+                        staged.unlink(missing_ok=True)
+            except OSError:
+                continue
+            # Whatever already follows the marker is treated as the owner's, never replaced.
+            entity.path, entity.generated, entity.pending = relative, "", None
+            entity.projection_fields, entity.problem = None, None
+            self.receipt(ledger, entity, "page adopted")
 
-    async def refresh_locked(self, ledger: EntityLedger) -> None:
+    def mark_deleted_pages(self, ledger: EntityLedger) -> None:
+        """Know which retired subjects went because their page was deleted, from before
+        that was recorded on the subject itself."""
+        unmarked = {
+            e.id
+            for e in ledger.entities.values()
+            if e.retired_at and not e.page_deleted and not e.redirect
+        }
+        if not unmarked:
+            return
+        last: dict[str, str] = {}
+        for receipt in ledger.receipts:
+            if receipt.get("entity_id") in unmarked and receipt.get("action") in {
+                "page deleted",
+                "retire",
+                "restore",
+            }:
+                last[receipt["entity_id"]] = receipt["action"]
+        for identity, action in last.items():
+            if action == "page deleted":
+                ledger.entities[identity].page_deleted = True
+
+    @staticmethod
+    def resolved(ledger: EntityLedger, entity: Entity) -> Entity | None:
+        """The subject an identity stands for now, through any merges."""
+        found: Entity | None = entity
+        hops = 0
+        while found is not None and found.redirect and hops < len(ledger.entities):
+            found, hops = ledger.entities.get(found.redirect), hops + 1
+        return found
+
+    def absorb(
+        self, ledger: EntityLedger, entity: Entity, target: Entity, *, voice_follows: bool
+    ) -> None:
+        """Make `entity` part of `target`: its facts, names and addresses, and what points at it.
+
+        The one merge, whether an agent asked for it with a preview or the owner did it by
+        hand in their notes. The merged identity stays as a redirect, so a note that still
+        names it is read as naming the target, and a later split can take the facts out again.
+        """
+        positions = {fact.id: index for index, fact in enumerate(target.facts)}
+        for fact in entity.facts:
+            index = positions.get(fact.id)
+            if index is None:
+                positions[fact.id] = len(target.facts)
+                target.facts.append(fact.model_copy(deep=True))
+            elif target.facts[index].state == "withdrawn" and fact.state == "confirmed":
+                # A split leaves a withdrawn copy behind; merging back restores the live one.
+                target.facts[index] = fact.model_copy(deep=True)
+        target.aliases = sorted(set(target.aliases + entity.aliases + [entity.name]))
+        target.emails = sorted(set(target.emails + entity.emails))
+        entity.redirect = target.id
+        from coppermind_store.voice_store import VoiceStore
+
+        if voice_follows:
+            VoiceStore(self.store.context).merge_person(entity.id, target.id)
+        else:
+            VoiceStore(self.store.context).purge({entity.id}, set())
+        for other in ledger.entities.values():
+            for fact in other.facts:
+                if fact.target == entity.id:
+                    fact.target = target.id
+                    other.version += 1
+
+    def fold(self, ledger: EntityLedger, gone: Entity, keep: Entity, why: str) -> None:
+        """The owner deleted one page and kept another that says it is the same subject.
+
+        Everything known about the deleted one follows to the kept one, the saved voice
+        included, and notes that linked the deleted page are pointed at the kept one on the
+        way out of this pass. The receipt lists what came across, which is what a split needs
+        to take it back out. Nothing on the kept page changes but its properties.
+        """
+        facts = [f.id for f in gone.facts]
+        emails, names = list(gone.emails), sorted({gone.name, *gone.aliases})
+        self.absorb(ledger, gone, keep, voice_follows=True)
+        # Its own name is not also an alias of it.
+        keep.aliases = [a for a in keep.aliases if a != keep.name]
+        for address in emails:
+            keep.held.pop(address, None)
+        gone.absent_since, gone.page_deleted, gone.held = None, True, {}
+        if gone.generated is not None:
+            # Notes that link the deleted page are pointed at the kept one: see repoint_links.
+            gone.page_move = {"fold": True, "old": gone.path, "snapshots": {}}
+        self.receipt(
+            ledger, gone, "folded by hand", target=keep.id, why=why, facts=facts, emails=emails
+        )
+        self.receipt(
+            ledger,
+            keep,
+            "folded by hand",
+            source=gone.id,
+            why=why,
+            facts=facts,
+            emails=emails,
+            names=names,
+        )
+
+    def read_back(
+        self, ledger: EntityLedger, pages: dict[str, dict[str, Any]], watch: Watch
+    ) -> None:
+        """Take in the `email`, `aliases` and `domains` each page's owner changed by hand.
+
+        What a page lists is what recognises its subject. Everything taken off a page is
+        dropped first, across all pages, so an address moved from one page to another in one
+        sitting simply moves. Then what was added is taken in. An address or name that
+        belongs to someone whose page is deleted folds them into this page. An address
+        another page still lists is left with both, and said once on this page if it stays
+        that way.
+        """
+        live = [
+            e
+            for e in ledger.entities.values()
+            if e.id in pages and not e.retired_at and not e.redirect
+        ]
+        self._taken = {e.id for e in live}
+        changed: set[str] = set()
+        for entity in live:
+            prior = entity.projection_fields or {}
+            fields = pages[entity.id]
+            shown = prior.get("aliases")
+            page = listed(fields, "aliases")
+            if page is not None and isinstance(shown, list):
+                dropped = (set(shown) & set(entity.aliases)) - set(page)
+                if dropped:
+                    entity.aliases = [a for a in entity.aliases if a not in dropped]
+                    changed.add(entity.id)
+            shown = prior.get("email")
+            page = listed(fields, "email")
+            if entity.kind == "person" and page is not None and isinstance(shown, list):
+                stated = members("email", page)
+                dropped = (set(shown) & set(entity.emails)) - stated
+                if dropped:
+                    entity.emails = [a for a in entity.emails if a not in dropped]
+                    changed.add(entity.id)
+        # Which pages list each address, and which carry each name: something two pages say
+        # is never settled in favour of either.
+        listing: dict[str, set[str]] = {}
+        naming: dict[str, set[str]] = {}
+        for entity in live:
+            typed = (listed(pages[entity.id], "email") or []) + (
+                listed(pages[entity.id], "aliases") or []
+            )
+            if entity.kind == "person":
+                for address in {a for a in map(email, typed) if a} | set(entity.emails):
+                    listing.setdefault(address, set()).add(entity.id)
+            for name in {
+                entity.name,
+                *entity.aliases,
+                *(listed(pages[entity.id], "aliases") or []),
+            }:
+                naming.setdefault(entity.kind + ":" + name.casefold(), set()).add(entity.id)
+        for entity in live:
+            if entity.redirect:
+                continue  # Folded into another page earlier in this same pass.
+            fields = pages[entity.id]
+            added_names = [
+                name
+                for name in listed(fields, "aliases") or []
+                if name not in entity.aliases
+                and name != entity.name
+                and len(name) <= 200
+                and not any(c in name for c in "\n\r\0")
+            ]
+            if added_names and len(entity.aliases) + len(added_names) <= 100:
+                entity.aliases = sorted({*entity.aliases, *added_names})
+                changed.add(entity.id)
+            else:
+                added_names = []
+            stated = set()
+            if entity.kind == "person":
+                # An address typed among the aliases recognises the person as well.
+                typed = (listed(fields, "email") or []) + added_names
+                stated = {a for a in map(email, typed) if a}
+                on_page = {a for a in map(email, listed(fields, "email") or []) if a}
+                for address in sorted(set(entity.held) - on_page):
+                    del entity.held[address]
+            for address in sorted(stated - set(entity.emails)):
+                other = next(
+                    (
+                        e
+                        for e in ledger.entities.values()
+                        if e.id != entity.id and not e.redirect and address in e.emails
+                    ),
+                    None,
+                )
+                if listing.get(address, set()) - {entity.id} or (
+                    other is not None and not other.retired_at
+                ):
+                    # Another page lists it too. Neither is given it, and nobody is merged.
+                    if address not in entity.held:
+                        entity.held[address] = Held(since=watch.now)
+                elif other is None:
+                    entity.held.pop(address, None)
+                    if len(entity.emails) < 100:
+                        entity.emails = sorted({*entity.emails, address})
+                        changed.add(entity.id)
+                else:
+                    # That person's page is deleted, and only this page has their address.
+                    self.fold(ledger, other, entity, "address")
+            for address, held in entity.held.items():
+                other = holder(ledger, entity, address)
+                # Said only once it has stood for a while: someone part way through deleting
+                # the other page has not left anything to explain.
+                if (
+                    not held.said
+                    and other is not None
+                    and other.absent_since is None
+                    and watch.stood(held.since)
+                ):
+                    held.said = True
+            # A name just added to this page that was the name of a deleted page, or for a
+            # company a domain just typed here that a deleted company had: the same subject,
+            # as long as this is the only page that says so.
+            names = {
+                name.casefold()
+                for name in added_names
+                if naming.get(entity.kind + ":" + name.casefold()) == {entity.id}
+            }
+            sharing = domain_owners(ledger)
+            typed_domains = {
+                domain
+                for domain in self._typed.get(entity.id, set())
+                if sharing.get(domain) == {entity.id}
+            }
+            for other in list(ledger.entities.values()):
+                if (
+                    other.id == entity.id
+                    or other.kind != entity.kind
+                    or other.redirect
+                    or not (other.retired_at and other.page_deleted)
+                ):
+                    continue
+                if other.name.casefold() in names:
+                    self.fold(ledger, other, entity, "name")
+                elif typed_domains & set(company_domains(other, ledger)):
+                    self.fold(ledger, other, entity, "domain")
+        for identity in sorted(changed):
+            self.receipt(ledger, ledger.entities[identity], "page properties")
+
+    def settle(
+        self,
+        ledger: EntityLedger,
+        pages: dict[str, dict[str, Any]],
+        seen: dict[str, bytes | None],
+        watch: Watch,
+    ) -> None:
+        """Decide what a deleted page means, once its absence may be believed.
+
+        If exactly one page that is still there says it is the same subject, the deleted one
+        folds into it: by listing one of the deleted page's addresses (a company: sharing a
+        domain), or its name as an alias, or by having the same exact name as a deleted page
+        that had no address of its own. Otherwise it is simply removed, and stays removed.
+        """
+        present = [
+            e
+            for e in ledger.entities.values()
+            if seen.get(e.id) is not None and not e.retired_at and not e.redirect
+        ]
+        tended = [
+            e
+            for e in ledger.entities.values()
+            if e.generated is not None and not e.retired_at and not e.redirect
+        ]
+        for gone in list(ledger.entities.values()):
+            if (
+                gone.absent_since is None
+                or gone.retired_at
+                or gone.redirect
+                or seen.get(gone.id, b"") is not None
+                or not watch.gone(gone.absent_since)
+            ):
+                continue
+            others = [e for e in present if e.kind == gone.kind and e.id != gone.id]
+            if not others and sum(e.kind == gone.kind for e in tended) > 1:
+                # Every page of its kind is gone at once. That is a folder that did not
+                # arrive, not its owner deleting everyone, whatever the other notes say.
+                continue
+            if gone.kind == "person":
+                marks = set(gone.emails)
+                by_mark = [e for e in others if marks & set(e.held)]
+            else:
+                marks = set(company_domains(gone, ledger))
+                by_mark = [e for e in others if marks & set(company_domains(e, ledger))]
+            name = gone.name.casefold()
+            # A page that lists the deleted one's name among its aliases says they are the
+            # same. A page that merely has the same name says so only for someone who had
+            # nothing but a name: two people with their own addresses can share one.
+            by_name = [
+                e
+                for e in others
+                if name in {a.casefold() for a in e.aliases}
+                or (name == e.name.casefold() and not gone.emails)
+            ]
+            if len(by_mark) == 1:
+                self.fold(
+                    ledger, gone, by_mark[0], "address" if gone.kind == "person" else "domain"
+                )
+            elif not by_mark and len(by_name) == 1:
+                self.fold(ledger, gone, by_name[0], "name")
+            else:
+                gone.retired_at, gone.page_deleted, gone.absent_since = (
+                    datetime.now(UTC),
+                    True,
+                    None,
+                )
+                gone.held = {}
+                from coppermind_store.voice_store import VoiceStore
+
+                VoiceStore(self.store.context).purge({gone.id}, set())
+                self.receipt(ledger, gone, "page deleted")
+
+    def removed_namesake(
+        self, ledger: EntityLedger, kind: str, name: str
+    ) -> tuple[Entity | None, bool]:
+        """Where a mention by name alone goes when a page with that exact name was deleted.
+
+        Returns the subject to use, and whether the mention is refused. A deleted page stays
+        deleted: the name lands on the page its subject was folded into, or on the one page
+        that carries the name now, and otherwise on nobody. It never makes the page again.
+        """
+        key = name.strip().casefold()
+        gone = [
+            e
+            for e in ledger.entities.values()
+            if e.kind == kind and e.name.casefold() == key and (e.redirect or e.retired_at)
+        ]
+        if not gone:
+            return None, False
+        targets = {
+            e.id: e
+            for e in ledger.entities.values()
+            if e.kind == kind
+            and not e.retired_at
+            and not e.redirect
+            and key in {e.name.casefold(), *(a.casefold() for a in e.aliases)}
+        }
+        for entity in gone:
+            target = self.resolved(ledger, entity)
+            if target is not None and not target.retired_at and not target.redirect:
+                targets[target.id] = target
+        if len(targets) == 1:
+            return next(iter(targets.values())), False
+        return None, True
+
+    async def repoint_links(self, ledger: EntityLedger) -> None:
+        """Point notes that linked a folded page at the page it was folded into.
+
+        Runs with the filing lock held, after the fold is saved, and picks up where it left
+        off: a note that cannot be rewritten now is tried again on the next pass, and until
+        then its link still reads as the kept subject, because the deleted one redirects.
+        """
+        from coppermind.store_protocol import StoreError as Failure
+
+        index: dict[str, dict[str, set[str]]] | None = None
+        for entity in list(ledger.entities.values()):
+            plan = entity.page_move
+            if not plan or not plan.get("fold"):
+                continue
+            keep = self.resolved(ledger, entity)
+            if keep is None or keep.id == entity.id or keep.retired_at or keep.redirect:
+                entity.page_move = None  # Split apart or removed since: nothing to point at.
+                self.save(ledger)
+                continue
+            plan["new"] = keep.path
+            if "notes" not in plan:
+                if index is None:
+                    index, _ = await self.link_index(ledger)
+                old = plan["old"].removesuffix(".md")
+                holders = [index[t] for t in (old, Path(old).name) if t in index]
+                plan["notes"] = sorted(set().union(*(h["note"] for h in holders)))
+                # The kept page is its owner's: a link they wrote there is left as written.
+                plan["dossiers"] = sorted(
+                    set().union(*(h["dossier"] for h in holders)) - {entity.id, keep.id}
+                )
+                self.save(ledger)
+            try:
+                for note_id in plan["notes"]:
+                    await self._rewrite_move_note(ledger, entity, note_id)
+                for identity in plan["dossiers"]:
+                    other = ledger.entities.get(identity)
+                    if other and not other.retired_at and not other.redirect:
+                        self._rewrite_move_dossier(ledger, entity, other)
+            except (OSError, ValueError, UnicodeError, fm.FrontmatterError, Failure):
+                continue
+            entity.page_move = None
+            self.receipt(
+                ledger, entity, "links repointed", notes=len(plan["notes"]), new_path=keep.path
+            )
+            self.save(ledger)
+
+    async def refresh_locked(self, ledger: EntityLedger, watch: Watch | None = None) -> None:
         before = ledger.model_dump_json()
-        self.retire_company_pages(ledger)
+        self._taken, self._strays, self._typed = set(), {}, {}
+        self.adopt_company_pages(ledger)
+        self.mark_deleted_pages(ledger)
         for entity in ledger.entities.values():
             if entity.kind == "person" and entity.automatic and entity.name in entity.emails:
                 address = entity.name
@@ -1341,14 +2090,24 @@ class EntityService:
                 self.receipt(ledger, entity, "readable email name")
         # Obsidian moves a page without changing its identity. Find missing pages by
         # their entity_id before treating absence as a deletion.
-        missing = {
+        absent = {
             e.id: e
             for e in ledger.entities.values()
             if e.generated is not None
             and not e.retired_at
+            and not e.redirect
             and e.page_move is None
             and not safe_path(self.store.notes_root, e.path).exists()
         }
+        # Reading every file to find a moved page is done when a page first goes absent, and
+        # once more before its absence is taken as a deletion, not on every pass in between.
+        missing = {
+            identity: e
+            for identity, e in absent.items()
+            if identity not in self._searched
+            or (watch is not None and e.absent_since is not None and watch.gone(e.absent_since))
+        }
+        self._searched |= set(missing)
         found: dict[str, list[str]] = {identity: [] for identity in missing}
         guessed: dict[str, list[str]] = {identity: [] for identity in missing}
         ambiguous: set[str] = set()
@@ -1418,11 +2177,14 @@ class EntityService:
                     new_stem = Path(entity.path).stem
                     if old_stem != new_stem:
                         rename(entity, new_stem)
+                        # The file name is what its owner chose last, so nothing moves it back.
+                        entity.follow_name = False
                     self.receipt(ledger, entity, "page moved", old_path=old)
                 elif len(paths) > 1:
                     entity.problem = "Multiple pages have this dossier identity; resolve the copies"
         # Import device corrections before adding/retracting metadata contributions.
         seen: dict[str, bytes | None] = {}
+        pages: dict[str, dict[str, Any]] = {}
         for entity in list(ledger.entities.values()):
             if entity.page_move is not None:
                 continue
@@ -1431,9 +2193,14 @@ class EntityService:
             if entity.id in found and len(found[entity.id]) > 1:
                 continue
             try:
-                seen[entity.id] = self.observe(ledger, entity)
+                seen[entity.id] = self.observe(ledger, entity, watch, pages)
             except (OSError, ValueError, UnicodeError, fm.FrontmatterError):
                 entity.problem = "Dossier page identity, delimiter or path needs repair"
+        if watch is not None:
+            # What the owner corrected by hand: only on a pass that saw the whole notes
+            # filesystem, because it concludes things from pages that are not there.
+            self.read_back(ledger, pages, watch)
+            self.settle(ledger, pages, seen, watch)
         notes = await self.notes()
         source_notes = {
             fact.evidence.note_id
@@ -1451,6 +2218,8 @@ class EntityService:
                 continue
         self.contribute(ledger, notes, versions)
         await self.migrate(ledger)
+        # A company a note has just named may already have a page its owner wrote.
+        self.adopt_company_pages(ledger)
         owners = domain_owners(ledger)
         for entity in ledger.entities.values():
             if entity.page_move is not None:
@@ -1464,14 +2233,21 @@ class EntityService:
             self.save(ledger)
         await self.mirror(ledger, seen)
 
-    async def refresh(self) -> None:
+    async def refresh(self, watch: Watch | None = None) -> None:
+        """Bring pages and the ledger together.
+
+        `watch` comes from a complete reconciliation pass and is what lets a page's absence be
+        believed, and its owner's corrections on other pages be acted on. Every other caller
+        leaves it out, and then a page that is not there is neither removed nor written again.
+        """
         async with self.store.maintenance.shared(), self.store._filing_lock, self.lock:
             ledger = self.load()
-            await self.refresh_locked(ledger)
+            await self.refresh_locked(ledger, watch)
             revision = ledger.revision
             blocked = await self.migrate_page_paths(ledger)
+            await self.repoint_links(ledger)
             if ledger.revision != revision:
-                await self.refresh_locked(ledger)
+                await self.refresh_locked(ledger, watch)
             if blocked:
                 for identity, problem in blocked.items():
                     ledger.entities[identity].problem = problem
@@ -1526,7 +2302,7 @@ class EntityService:
                 inactive = bool(entity.retired_at or entity.redirect)
                 body = (
                     None
-                    if inactive or entity.kind == "company"
+                    if inactive
                     else self.personal_text(entity, seen) + render(entity, ledger, search=True)
                 )
                 values = dict(
@@ -1628,6 +2404,8 @@ class EntityService:
             ledger = self.load()
             entity = self.make(ledger, request)
             self.receipt(ledger, entity, "created")
+            # A company its owner already wrote a page for takes that page, not a second one.
+            self.adopt_company_pages(ledger)
             self.save(ledger)
             self.project(ledger, entity)
             self.save(ledger)
@@ -1792,26 +2570,7 @@ class EntityService:
                 entity.emails = [a for a in entity.emails if a not in change.emails]
         else:
             assert target is not None
-            positions = {fact.id: index for index, fact in enumerate(target.facts)}
-            for fact in selected:
-                index = positions.get(fact.id)
-                if index is None:
-                    positions[fact.id] = len(target.facts)
-                    target.facts.append(fact.model_copy(deep=True))
-                elif target.facts[index].state == "withdrawn" and fact.state == "confirmed":
-                    # A split leaves a withdrawn copy behind; merging back restores the live one.
-                    target.facts[index] = fact.model_copy(deep=True)
-            target.aliases = sorted(set(target.aliases + entity.aliases + [entity.name]))
-            target.emails = sorted(set(target.emails + entity.emails))
-            entity.redirect = target.id
-            from coppermind_store.voice_store import VoiceStore
-
-            VoiceStore(self.store.context).purge({entity.id}, set())
-            for other in ledger.entities.values():
-                for fact in other.facts:
-                    if fact.target == entity.id:
-                        fact.target = target.id
-                        other.version += 1
+            self.absorb(ledger, entity, target, voice_follows=False)
         self.receipt(ledger, entity, change.action, target=target.id, preview=token)
         self.receipt(ledger, target, change.action, source=entity.id)
         self.save(ledger)

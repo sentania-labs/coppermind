@@ -64,6 +64,7 @@ from coppermind.naming import sanitize_folder
 from coppermind.settings import ProductSettings
 from coppermind.store_protocol import MetadataUnavailable, NotesFilesystemUnavailable, StoreError
 from coppermind_store import indexer
+from coppermind_store.entities import Watch
 from coppermind_store.fs import content_hash, resolve
 from coppermind_store.maintenance import writer
 from coppermind_store.notes import _jsonable, _mirror_columns, _title_of
@@ -729,8 +730,20 @@ async def reconcile_once(
             listed = store.context.read(SAID_GONE, [])
             store.context.write(SAID_GONE, [item for item in listed if item not in spent])
     store.control.write_reconciler_exclusions(scan.exclusions)
+    # A page of a person or company that is not there is judged by the same rule as a note
+    # Git cannot speak for, and only by a pass that read every changed file.
+    watch = (
+        None
+        if scan.deferred
+        else Watch(
+            present_since=trust.present_since,
+            now=scan_started,
+            wait=ABSENCE_CONFIRMED_AFTER,
+            confirmed=lambda since: trust.absence(since, scan_started),
+        )
+    )
     try:
-        await store.entities.refresh()
+        await store.entities.refresh(watch)
     except Exception as exc:  # noqa: BLE001 - dossiers must not stop note reconciliation
         log.warning("dossier refresh deferred", reason=type(exc).__name__)
     return counts

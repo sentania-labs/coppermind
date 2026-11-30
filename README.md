@@ -417,8 +417,10 @@ Completed receipts clear after seven days; failures remain until dismissed. Uplo
 [calendar intake and upgrade](docs/calendar-enrichment.md) and the
 [API](docs/api.md#calendar-exports-and-dropbox-receipts).
 
-Each person has a plain page in `People/`; a company has none. Correct what Coppermind
-has learned about people and companies through the scoped entity API. Reviewed notes
+Each person has a page in `People/` and each company a page in `Companies/`: your own notes,
+then the facts Coppermind found in your reviewed notes. Correct people and companies by hand
+on those pages (rename, add an address or alias, delete a duplicate and it folds into the page
+you kept), or through the scoped entity API. Reviewed notes
 contribute evidence; there is no separate claim-acceptance step. See
 [dossiers and recovery](docs/dossiers.md) for the first slice and the remaining
 enrichment integration.

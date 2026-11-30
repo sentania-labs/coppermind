@@ -57,6 +57,14 @@ class Fact(BaseModel):
     created_at: datetime
 
 
+class Held(BaseModel):
+    """An address a page lists that its person was not given, because another page has it."""
+
+    since: datetime
+    said: bool = False
+    dismissed: bool = False
+
+
 class Entity(EntityInput):
     id: str
     path: str
@@ -72,6 +80,13 @@ class Entity(EntityInput):
     page_move: dict | None = None
     personal: bool = False
     problem: str | None = None
+    # When a complete pass first found the page gone. The subject goes once that has stood.
+    absent_since: datetime | None = None
+    # Retired because its owner deleted the page, so the page coming back brings it back.
+    page_deleted: bool = False
+    # Its owner changed `name` on the page, so the file takes that name too.
+    follow_name: bool = False
+    held: dict[str, Held] = Field(default_factory=dict)
 
 
 class EntityQuery(BaseModel):
