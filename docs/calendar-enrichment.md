@@ -58,9 +58,22 @@ export again, or use **Dismiss failure** in Calendar import history for a failed
 export. Legacy calendar conflicts
 can also be acknowledged on that page without removing the current event or
 originals. Acknowledging a conflict keeps it quiet until the event is revised
-past it. Attendee response status and provider housekeeping properties
-(`DTSTAMP`, `LAST-MODIFIED`, `PARTSTAT`, `X-WR-*`, `X-PUBLISHED-TTL`) do not
-take part in that comparison. Problems includes unsupported and oversized Dropbox files.
+past it. Problems includes unsupported and oversized Dropbox files.
+
+Two exports of one unchanged meeting are the same meeting, however differently
+the provider wrote them, and never raise a conflict. Only what a person can see
+counts: title, start, end, location, description, status, organizer, attendees
+and their names, and the repeating pattern. Attendee responses (`PARTSTAT`),
+response bookkeeping flags (`RSVP`, `CUTYPE`), scheduling parameters, provider
+stamps and properties (`DTSTAMP`, `LAST-MODIFIED`, `X-*`) and timezone
+definitions do not. When a difference does show, the Calendar page names it and
+shows both values, so a conflict is never raised without something to point at.
+Both files stay as witnesses of the meeting either way. When two copies differ
+only in attendee responses, a meeting link, URL, category or free/busy flag,
+they are never asked about, and the copy from the file added later is the one in
+use, so the newest file wins and those stay current. The upgrade closes,
+once, every open choice from before this rule whose two copies show nothing
+different; the stored copy, and every choice you already made, stay as they are.
 
 `GET /v1/calendars` retains its paginated response shape and describes the single
 calendar (`id: calendar`). Event details include provenance: export source ID,

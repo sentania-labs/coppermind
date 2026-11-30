@@ -38,6 +38,7 @@ from coppermind_store.calendar_import import (
     CalendarProblem,
     CalendarTransientError,
     EventProvenance,
+    differences,
     merge_event_into,
     merge_with_problems,
 )
@@ -393,6 +394,121 @@ class CalendarArchive:
                     ],
                 )
                 mirror.write_catalog(connection, self.root / "catalog.json", list(catalog.imports))
+
+    def settle_same_meeting_conflicts(self) -> int:
+        """Close every open disagreement whose two copies show a person nothing different.
+
+        Disagreements raised before copies were compared by what a person sees are still
+        waiting for a choice that does not exist. Each one is checked again against the
+        stored copy; when nothing differs the other file simply becomes a witness of the
+        meeting and the disagreement is marked answered, exactly as an owner's own choice
+        would mark it. Stored copies, and every genuine disagreement, are left as they are.
+        Returns how many were closed.
+        """
+        with self._lock:
+            catalog = self.catalog()
+            held = catalog.conflicts
+            if not held:
+                return 0
+            receipts = sorted(self.receipts(), key=lambda item: item.received_at, reverse=True)
+            parsed: dict[str, list[CalendarEvent]] = {}
+            same: dict[tuple[str, str], CalendarEvent] = {}
+            for retained in held:
+                version = _conflict_version(retained)
+                try:
+                    stored = catalog.events[retained.identity]
+                except KeyError:
+                    continue
+                other = self._other_copy(retained, version, receipts, parsed)
+                if other is not None and not differences(other, stored):
+                    same[(retained.identity, version)] = other
+            if not same:
+                return 0
+            with self.engine.begin() as connection:
+                for (event_id, _version), other in same.items():
+                    value = connection.execute(
+                        sa.select(rows.c.record).where(rows.c.id == event_id)
+                    ).scalar()
+                    if value is None:
+                        continue
+                    stored = CalendarEvent.model_validate_json(value)
+                    witnesses = list(stored.provenance)
+                    for witness in other.provenance:
+                        if witness not in witnesses:
+                            witnesses.append(witness)
+                    if witnesses != stored.provenance:
+                        mirror.put_event(
+                            connection,
+                            event_id,
+                            stored.model_copy(
+                                update={
+                                    "provenance": sorted(
+                                        witnesses,
+                                        key=lambda p: (p.imported_at, p.source_id, p.entry),
+                                    )
+                                }
+                            ),
+                        )
+                mirror.put_conflicts(
+                    connection,
+                    [
+                        event.model_copy(update={"acknowledged": True})
+                        if (event.identity, _conflict_version(event)) in same
+                        else event
+                        for event in mirror.get_conflicts(connection)
+                    ],
+                )
+                mirror.write_catalog(connection, self.root / "catalog.json", list(catalog.imports))
+            return len(same)
+
+    def _other_copy(
+        self,
+        retained: CalendarEvent,
+        version: str,
+        receipts: list[ImportReceipt],
+        parsed: dict[str, list[CalendarEvent]],
+    ) -> CalendarEvent | None:
+        """The other version of a disagreement: the copy kept at import, else its file's."""
+        try:
+            saved = json.loads(incoming_path(self.root, retained.identity, version).read_bytes())
+            return CalendarEvent.model_validate(saved["event"])
+        except (OSError, ValueError, KeyError):
+            pass
+        for receipt in receipts:
+            if not any(
+                p.event_id == retained.identity and p.version == version for p in receipt.conflicts
+            ):
+                continue
+            if receipt.id not in parsed:
+                try:
+                    limits = self.limits()
+                    parsed[receipt.id] = parse_bounded(
+                        CALENDAR_ID,
+                        receipt.filename,
+                        (self.root / "imports" / receipt.id / "original").read_bytes(),
+                        receipt.limit,
+                        max_events=limits.calendar_max_events,
+                        memory_mib=limits.calendar_import_memory_mib,
+                    )
+                except (OSError, CalendarImportError):
+                    parsed[receipt.id] = []
+            for event in parsed[receipt.id]:
+                if event.identity == retained.identity and event.semantic_hash == version:
+                    return event.model_copy(
+                        update={
+                            "provenance": [
+                                EventProvenance(
+                                    source_id=receipt.id,
+                                    filename=receipt.export_filename or receipt.filename,
+                                    entry=receipt.original_entry or event.source_entry,
+                                    imported_at=receipt.received_at,
+                                )
+                            ]
+                        }
+                    )
+        # A disagreement carried over from the former per-calendar catalogs is itself the
+        # other version.
+        return retained if not retained.conflict_version else None
 
     def choose_incoming(self, event_id: str, version: str, incoming: CalendarEvent) -> None:
         """Settle a disagreement in favour of the incoming version instead of the stored one.
