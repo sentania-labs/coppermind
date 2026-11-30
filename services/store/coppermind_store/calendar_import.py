@@ -356,7 +356,7 @@ def merge_event_into(
     if previous is None:
         merged[event.identity] = event
         return
-    if event.revision == previous.revision and event.semantic_hash != previous.semantic_hash:
+    if event.revision == previous.revision and event.component != previous.component:
         # Two exports of one unchanged meeting differ in plenty a person never sees
         # (alarms, response bookkeeping, timezone definitions). Only a difference they
         # could see is a disagreement; otherwise this is the same meeting seen twice.
@@ -431,8 +431,8 @@ def differences(event: CalendarEvent, previous: CalendarEvent) -> list[Differenc
     when this list is empty, so a conflict can never be raised without a difference to
     show for it. Only what a person sees (or what recordings and notes are matched on)
     counts: title, start, end, place, description, status, organizer, attendees and their
-    names, and the repeating pattern. Alarms, attendee response bookkeeping, provider
-    stamps and timezone definitions are not part of it.
+    names and responses, and the repeating pattern. Alarms, response bookkeeping flags,
+    provider stamps and timezone definitions are not part of it.
     """
     incoming, stored = _facts(event), _facts(previous)
     found = []
@@ -452,10 +452,6 @@ def differences(event: CalendarEvent, previous: CalendarEvent) -> list[Differenc
                 )
             )
     return found
-
-
-def same_meeting(event: CalendarEvent, previous: CalendarEvent) -> bool:
-    return not differences(event, previous)
 
 
 def _text(value: Any) -> str:
@@ -482,14 +478,21 @@ def _who(person: CalendarPerson) -> tuple[str, str]:
     return address, _text(person.name)
 
 
-def _shown_people(people: frozenset[tuple[str, str]]) -> str:
+def _shown_people(people: frozenset[tuple[str, ...]]) -> str:
     return ", ".join(sorted(_shown_person(p) for p in people))
 
 
-def _shown_person(person: tuple[str, str]) -> str:
-    address, name = person
+def _response(person: CalendarPerson) -> str:
+    """An invitee's answer in words; no answer and NEEDS-ACTION are the same thing."""
+    answer = person.participation.strip().lower()
+    return "no reply" if answer in {"", "needs-action"} else answer
+
+
+def _shown_person(person: tuple[str, ...]) -> str:
+    address, name, *answer = person
     plain = address[7:] if address.lower().startswith("mailto:") else address
-    return f"{name} ({plain})" if name and name != plain else plain
+    shown = f"{name} ({plain})" if name and name != plain else plain
+    return f"{shown}, {answer[0]}" if answer else shown
 
 
 def _facts(event: CalendarEvent) -> dict[str, tuple[Any, str]]:
@@ -513,7 +516,7 @@ def _facts(event: CalendarEvent) -> dict[str, tuple[Any, str]]:
     end = _instant(event.end) if event.end else (f"after {duration}" if duration else "")
     status = "cancelled" if event.cancelled else _text(component.get("STATUS", "")).lower()
     organizer = next((p for p in event.people if p.role == "organizer"), None)
-    attendees = {_who(p) for p in event.people if p.role != "organizer"}
+    attendees = {(*_who(p), _response(p)) for p in event.people if p.role != "organizer"}
     shown_rule = "; ".join(rule + values("RDATE") + [f"not on {d}" for d in values("EXDATE")])
     return {
         "title": (_text(event.title), _text(event.title)),

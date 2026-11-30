@@ -63,7 +63,8 @@ past it. Problems includes unsupported and oversized Dropbox files.
 Two exports of one unchanged meeting are the same meeting, however differently
 the provider wrote them, and never raise a conflict. Only what a person can see
 counts: title, start, end, location, description, status, organizer, attendees
-and their names, and the repeating pattern. Alarms, attendee response status,
+and their names and responses (accepted, declined, tentative, no reply), and the
+repeating pattern. Response bookkeeping flags (`RSVP`, `CUTYPE`),
 scheduling parameters, provider stamps and properties (`DTSTAMP`,
 `LAST-MODIFIED`, `X-*`) and timezone definitions do not. When a difference does
 show, the Calendar page names it and shows both values, so a conflict is never

@@ -23,7 +23,6 @@ from coppermind_store.calendar_import import (
     differences,
     merge_with_problems,
     parse_export,
-    same_meeting,
 )
 from coppermind_store.context_service import ContextService
 
@@ -107,9 +106,6 @@ INVISIBLE = {
     "a priority": body(DTSTAMP="PRIORITY:5"),
     "an html copy of the description": body(DTSTAMP="X-ALT-DESC;FMTTYPE=text/html:<p>Agenda</p>"),
     "a plain confirmed status": body(DTSTAMP="STATUS:CONFIRMED"),
-    "a different response": body(
-        ATTENDEE=f"{CASEY}\r\n{DANA.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=TENTATIVE')}"
-    ),
     "the domain in capitals": body(
         ATTENDEE=f"{CASEY.replace('example.com', 'EXAMPLE.com')}\r\n{DANA}"
     ),
@@ -133,8 +129,8 @@ VISIBLE = {
     ),
     "attendees": (
         body(ATTENDEE=f"{CASEY}\r\nATTENDEE;CN=Eli:mailto:eli@example.com"),
-        "Dana (dana@example.com)",
-        "Eli (eli@example.com)",
+        "Dana (dana@example.com), accepted",
+        "Eli (eli@example.com), no reply",
     ),
     "repeating pattern": (body(DTSTAMP="RRULE:FREQ=WEEKLY;BYDAY=WE"), "", "FREQ=WEEKLY;BYDAY=WE"),
 }
@@ -168,7 +164,7 @@ def test_what_makes_two_exports_of_one_unchanged_meeting_hash_differently():
         assert hashed[name], name
     assert other_zone
     # And the old difference list could not name any of the first four, or a timezone block.
-    assert same_meeting(base, meeting(zone=ZONE_OTHER_EXPORTER))
+    assert differences(base, meeting(zone=ZONE_OTHER_EXPORTER)) == []
 
 
 @pytest.mark.parametrize("name", INVISIBLE)
@@ -214,6 +210,42 @@ def test_a_real_difference_is_named_and_shows_both_values(label):
     assert label in problems[0].reason
     assert "the details differ" not in problems[0].reason
     assert merged[stored.identity] == stored
+
+
+def test_a_different_response_is_a_difference_and_is_named_in_words():
+    declined = body(ATTENDEE=f"{CASEY}\r\n{DANA.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=DECLINED')}")
+    stored, incoming = meeting(source="2026-11-03"), meeting(declined, source="2026-11-17")
+
+    found = differences(incoming, stored)
+
+    assert [item.label for item in found] == ["attendees"]
+    assert found[0].stored == "Dana (dana@example.com), accepted"
+    assert found[0].incoming == "Dana (dana@example.com), declined"
+    # The response alone does not change the hash, which is why it was never compared.
+    assert incoming.semantic_hash == stored.semantic_hash
+    merged, problems = merge_with_problems({stored.identity: stored}, [incoming])
+    assert len(problems) == 1
+    assert "attendees" in problems[0].reason
+    assert merged[stored.identity].component == stored.component
+
+
+def test_no_answer_and_needs_action_are_the_same_response():
+    silent = body(ATTENDEE=f"{CASEY}\r\nATTENDEE;CN=Dana:mailto:dana@example.com")
+    waiting = body(
+        ATTENDEE=f"{CASEY}\r\nATTENDEE;CN=Dana;PARTSTAT=NEEDS-ACTION:mailto:dana@example.com"
+    )
+
+    assert differences(meeting(silent), meeting(waiting)) == []
+
+
+def test_an_identical_reimport_raises_nothing():
+    stored = meeting(source="2026-11-03")
+    incoming = meeting(source="2026-11-17")
+
+    merged, problems = merge_with_problems({stored.identity: stored}, [incoming])
+
+    assert problems == []
+    assert [p.source_id for p in merged[stored.identity].provenance] == ["2026-11-03", "2026-11-17"]
 
 
 def test_several_real_differences_are_all_named():
@@ -283,6 +315,17 @@ def test_a_second_export_of_the_same_meetings_raises_nothing(archive):
     for stored in archive.catalog().events.page(None):
         # Both files are witnesses of every meeting, as before for identical copies.
         assert {p.source_id for p in stored.provenance} == {one.id, two.id}
+
+
+def test_a_response_only_change_between_two_files_raises_one_conflict_naming_attendees(archive):
+    declined = body(ATTENDEE=f"{CASEY}\r\n{DANA.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=DECLINED')}")
+    drop(archive, "nov-3.ics", body())
+    receipt = drop(archive, "nov-17.ics", declined)
+
+    assert len(archive.catalog().conflicts) == 1
+    conflicts = next(r for r in archive.receipts() if r.id == receipt.id).conflicts
+    assert len(conflicts) == 1
+    assert "attendees" in conflicts[0].reason
 
 
 def pre_upgrade(monkeypatch, archive):
