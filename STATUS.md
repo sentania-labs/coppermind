@@ -228,7 +228,8 @@ what the owner wrote. The owner is learned once and offered as You. Proved by
   and every search entry known to be unreadable, with its reason. Admin's
   Notes, Need you tab shows the ones about a note (two files carrying one
   identity, unreadable or missing notes, filing failures), each linked to the
-  note's own page.
+  note's own page. A copy card is checked against the files when shown, so a
+  copy settled since the last pass is gone at once.
   Collisions are recomputed on every reconciliation pass; refused ingests are
   persisted under `/data/state/rejections/` and mirrored as rows, restored
   by reconciliation after database loss. Nothing is ever written into a note

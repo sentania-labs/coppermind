@@ -90,10 +90,9 @@ def words(text: str) -> int:
 
 def copy_path(reason: str) -> str:
     """The path a recorded collision is about. The reason always starts with it."""
-    for marker in (" is a symbolic link", " is a copy of this note", " carries "):
-        if marker in reason:
-            return reason.split(marker, 1)[0]
-    return ""
+    from coppermind_store.reconciler import collision_path
+
+    return collision_path(reason)
 
 
 class AdminNotes:
@@ -157,6 +156,13 @@ class AdminNotes:
         out = []
         for note_id, entry in found.items():
             row = rows.get(note_id)
+            if entry["kind"] == "copy":
+                # The record is the last scan's view. The card stays only while Compare could
+                # still be opened on it, so one settled since, however, is gone at once.
+                files = await self._copy_files(note_id, row) if row else None
+                if files is None:
+                    continue
+                entry["copies"] = [other["path"] for other in files[1]]
             entry["title"] = (row.title if row else None) or Path(row.path if row else note_id).stem
             entry["path"] = row.path if row else ""
             entry["when"] = (row.mtime or row.updated_at).isoformat() if row else ""
@@ -266,12 +272,21 @@ class AdminNotes:
             stat = await asyncio.to_thread(path.stat)
         except (OSError, ValueError):
             return None
+        schema = self.store.control.schema()
+        text = data.decode("utf-8", errors="replace")
         try:
-            _, body = fm.parse(data.decode("utf-8"))
+            properties, body = fm.parse(data.decode("utf-8"))
+            identity = properties.get(schema.role("id_key"))
         except (fm.FrontmatterError, UnicodeDecodeError):
-            body = data.decode("utf-8", errors="replace")
+            # Broken properties still carry the identity the scan reads from them, so a copy
+            # with a broken block stays a copy.
+            from coppermind_store.reconciler import _identity_from_broken
+
+            identity = _identity_from_broken(text, schema)
+            body = text
         return {
             "path": relative,
+            "id": identity,
             "name": Path(relative).stem,
             "folder": str(Path(relative).parent),
             "edited": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
@@ -280,6 +295,45 @@ class AdminNotes:
             "hash": content_hash(data),
             "body": body,
         }
+
+    async def _copy_files(
+        self, note_id: str, row: Note
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+        """The note's file and the files that copy it, as they are on disk now, or None.
+
+        None when nothing is left to choose between: the copy was deleted, or given an
+        identity of its own, since the scan that recorded it. The note's own file is the one
+        at the path the mirror records. A person may have moved it by hand since, and then
+        it is the file outside Review, so Compare can still open on the two files that remain.
+        """
+        from coppermind_store.reconciler import note_collisions
+
+        paths = list(
+            dict.fromkeys(
+                path
+                for reason in await note_collisions(self.store, note_id)
+                if (path := copy_path(reason))
+            )
+        )
+        if not paths:
+            return None
+        original = await self._file_facts(row.path)
+        if original is None:
+            review = sanitize_folder(self.store.control.settings().notes.review_folder)
+            facts = [
+                f for path in paths if (f := await self._file_facts(path)) and f["id"] == note_id
+            ]
+            facts.sort(key=lambda f: f["path"].startswith(review + "/"))
+            if len(facts) < 2:
+                return None
+            return facts[0], facts[1:]
+        # A file that no longer carries the identity is not a copy any more, whatever it was.
+        others = [
+            f
+            for path in paths
+            if path != row.path and (f := await self._file_facts(path)) and f["id"] == note_id
+        ]
+        return (original, others) if others else None
 
     async def detail(self, payload: dict[str, Any]) -> dict[str, Any]:
         note_id = _note_id(payload)
@@ -290,20 +344,15 @@ class AdminNotes:
         result = self._summary(row)
         result["reviewed"] = row.reviewed
         result["history"] = await self._history(row)
-        from coppermind_store.reconciler import note_collisions
-
-        copies = [copy_path(reason) for reason in await note_collisions(self.store, note_id)]
-        copies = [path for path in copies if path]
         error = self._filing_error(note_id)
-        if copies and row.state == "ok":
-            original = await self._file_facts(row.path)
-            others = [facts for path in copies if (facts := await self._file_facts(path))]
-            if original and others:
-                result["stuck"] = "copy"
-                result["original"] = _without_body(original)
-                result["copy"] = _without_body(others[0])
-                result["difference"] = _difference(original["body"], others[0]["body"])
-                result["original_filed"] = bool(row.reviewed and row.filed)
+        files = await self._copy_files(note_id, row) if row.state == "ok" else None
+        if files:
+            original, others = files
+            result["stuck"] = "copy"
+            result["original"] = _without_body(original)
+            result["copy"] = _without_body(others[0])
+            result["difference"] = _difference(original["body"], others[0]["body"])
+            result["original_filed"] = bool(row.reviewed and row.filed)
         elif SETTLING in error and row.state == "ok" and row.reviewed:
             result["settling"] = True
         elif error and row.state == "ok" and row.reviewed:
@@ -687,7 +736,7 @@ def create_or_replace(source: Path, target: Path, data: bytes) -> None:
 
 
 def _without_body(facts: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in facts.items() if key != "body"}
+    return {key: value for key, value in facts.items() if key not in {"body", "id"}}
 
 
 def _difference(original: str, copy: str) -> dict[str, Any]:
