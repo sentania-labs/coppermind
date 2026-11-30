@@ -69,8 +69,9 @@ stamps and properties (`DTSTAMP`, `LAST-MODIFIED`, `X-*`) and timezone
 definitions do not. When a difference does show, the Calendar page names it and
 shows both values, so a conflict is never raised without something to point at.
 Both files stay as witnesses of the meeting either way. When two copies differ
-only in attendee responses, the copy from the file added later is the one in
-use, so responses stay current. The upgrade closes, once, every open choice from
+only in attendee responses, a meeting link, URL, category or free/busy flag,
+they are never asked about, and the copy from the file added later is the one in
+use, so the newest file wins and those stay current. The upgrade closes, once, every open choice from
 before this rule whose two copies show nothing different; the stored copy, and
 every choice you already made, stay as they are.
 

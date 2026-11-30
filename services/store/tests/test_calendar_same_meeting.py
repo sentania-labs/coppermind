@@ -185,7 +185,8 @@ def test_a_change_nobody_sees_is_the_same_meeting_and_never_a_conflict(name):
     assert problems == []
     kept = merged[stored.identity]
     # The stored copy stays in use unless the response changed, and both files witness it.
-    assert kept.component == (incoming if name == "a different response" else stored).component
+    newest = name in {"a different response", "a busy or free flag"}
+    assert kept.component == (incoming if newest else stored).component
     assert [p.source_id for p in kept.provenance] == ["2026-11-03", "2026-11-17"]
 
 
@@ -230,6 +231,35 @@ def test_a_different_response_keeps_the_later_files_copy_in_use():
     dana = next(p for p in kept.people if "dana" in p.address)
     assert dana.participation == "DECLINED"
     assert [p.source_id for p in kept.provenance] == ["2026-11-03", "2026-11-17"]
+
+
+NEWEST_WINS = {
+    "a meeting link": "X-GOOGLE-CONFERENCE:https://meet.example.com/abc",
+    "a url": "URL:https://example.com/meeting",
+    "a category": "CATEGORIES:Work",
+    "a free or busy flag": "TRANSP:TRANSPARENT",
+}
+
+
+@pytest.mark.parametrize("name", NEWEST_WINS)
+def test_a_changed_link_url_category_or_busy_flag_never_asks_and_the_later_file_wins(name):
+    stored = meeting(source="2026-11-03")
+    incoming = meeting(body(DTSTAMP=NEWEST_WINS[name]), source="2026-11-17")
+
+    assert differences(incoming, stored) == []
+    merged, problems = merge_with_problems({stored.identity: stored}, [incoming])
+
+    assert problems == []
+    kept = merged[stored.identity]
+    assert kept.component == incoming.component
+    assert [p.source_id for p in kept.provenance] == ["2026-11-03", "2026-11-17"]
+
+
+def test_a_name_that_is_only_the_address_is_no_name():
+    named = body(ATTENDEE="ATTENDEE;CN=eli@example.com:mailto:eli@example.com")
+    bare = body(ATTENDEE="ATTENDEE:mailto:eli@example.com")
+
+    assert differences(meeting(named), meeting(bare)) == []
 
 
 def test_a_difference_nobody_sees_other_than_a_response_leaves_the_stored_copy_alone():

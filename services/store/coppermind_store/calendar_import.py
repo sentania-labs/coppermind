@@ -369,7 +369,7 @@ def merge_event_into(
                 problems.append(_conflict_problem(event, previous, found))
             return
     winner = event if event.revision > previous.revision else previous
-    if same_revision and _answers(event) != _answers(previous):
+    if same_revision and _current(event) != _current(previous):
         winner = event
     witnesses = list(previous.provenance)
     for witness in event.provenance:
@@ -478,13 +478,38 @@ def _instant(value: str) -> str:
     return value
 
 
-def _answers(event: CalendarEvent) -> dict[str, str]:
-    """Each invitee's answer; no answer and NEEDS-ACTION are the same thing."""
-    return {
+# Properties a person may notice change but that never raise a choice: the meeting stays the
+# same meeting and the copy from the file added later is the one in use, so they stay current.
+CURRENT_PROPERTIES = (
+    "URL",
+    "CATEGORIES",
+    "TRANSP",
+    "CONFERENCE",
+    "X-GOOGLE-CONFERENCE",
+    "X-MICROSOFT-SKYPETEAMSMEETINGURL",
+    "X-MICROSOFT-ONLINEMEETINGEXTERNALLINK",
+)
+
+
+def _current(event: CalendarEvent) -> dict[str, Any]:
+    """What is never asked about but newest-file-wins: answers, links, categories, free/busy.
+
+    No answer and NEEDS-ACTION are the same thing.
+    """
+    component = Calendar.from_ical(event.component)
+    found: dict[str, Any] = {
         _who(p)[0]: p.participation.strip().upper() or "NEEDS-ACTION"
         for p in event.people
         if p.role != "organizer"
     }
+    for key in CURRENT_PROPERTIES:
+        value = component.get(key)
+        if value is not None:
+            found[key] = sorted(
+                _text(item.to_ical().decode())
+                for item in (value if isinstance(value, list) else [value])
+            )
+    return found
 
 
 def _who(person: CalendarPerson) -> tuple[str, str]:
@@ -494,7 +519,11 @@ def _who(person: CalendarPerson) -> tuple[str, str]:
         local, at, domain = rest.strip().rpartition("@")
         # The mailbox keeps its case and the domain does not, as contact matching does.
         address = f"mailto:{local}@{domain.lower()}" if at else f"mailto:{rest.strip()}"
-    return address, _text(person.name)
+    name = _text(person.name)
+    # Some providers write the address as the name; that is no name at all.
+    if name.casefold() in {address.casefold(), address[7:].casefold()}:
+        name = ""
+    return address, name
 
 
 def _shown_people(people: frozenset[tuple[str, str]]) -> str:
