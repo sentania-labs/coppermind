@@ -531,6 +531,8 @@ def _facts(event: CalendarEvent) -> dict[str, tuple[Any, str]]:
     organizer = next((p for p in event.people if p.role == "organizer"), None)
     attendees = {_who(p) for p in event.people if p.role != "organizer"}
     shown_rule = "; ".join(rule + values("RDATE") + [f"not on {d}" for d in values("EXDATE")])
+    if rule and zone:
+        shown_rule = f"{shown_rule} ({zone})"
     return {
         "title": (_text(event.title), _text(event.title)),
         "start time": (_instant(event.start), event.start),

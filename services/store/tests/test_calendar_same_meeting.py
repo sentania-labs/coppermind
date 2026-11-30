@@ -135,7 +135,11 @@ VISIBLE = {
         "Dana (dana@example.com)",
         "Eli (eli@example.com)",
     ),
-    "repeating pattern": (body(DTSTAMP="RRULE:FREQ=WEEKLY;BYDAY=WE"), "", "FREQ=WEEKLY;BYDAY=WE"),
+    "repeating pattern": (
+        body(DTSTAMP="RRULE:FREQ=WEEKLY;BYDAY=WE"),
+        "",
+        "FREQ=WEEKLY;BYDAY=WE (America/Chicago)",
+    ),
 }
 
 
@@ -266,6 +270,20 @@ def test_an_end_given_as_a_length_is_shown_in_plain_words(was, now, shown):
     assert found[0].kind == "text"
 
 
+def test_a_repeating_meeting_moved_to_another_named_zone_shows_both_zones():
+    weekly = body(DTSTAMP="RRULE:FREQ=WEEKLY")
+    elsewhere = weekly.replace("TZID=America/Chicago", "TZID=US/Central")
+    zone = ZONE.replace("America/Chicago", "US/Central")
+    stored = meeting(weekly)
+    incoming = parse_export("calendar", "two.ics", export(elsewhere, ZONE + zone))[0]
+
+    found = differences(incoming, stored)
+
+    assert [item.label for item in found] == ["repeating pattern"]
+    assert found[0].stored == "FREQ=WEEKLY (America/Chicago)"
+    assert found[0].incoming == "FREQ=WEEKLY (US/Central)"
+
+
 def test_several_real_differences_are_all_named():
     stored = meeting()
     incoming = meeting(body(SUMMARY="SUMMARY:Planning II", LOCATION="LOCATION:Room 9"))
@@ -281,6 +299,7 @@ def test_a_conflict_is_raised_exactly_when_something_shows_and_never_without_a_d
         found = differences(incoming, stored)
         _, problems = merge_with_problems({stored.identity: stored}, [incoming])
         assert bool(problems) == bool(found)
+        assert all(item.stored != item.incoming for item in found)
         for problem in problems:
             assert found
             assert "the details differ" not in problem.reason
