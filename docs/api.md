@@ -196,7 +196,8 @@ records its removal, and otherwise after 15 minutes of absence on complete scans
 in both cases only while another note vouches for the notes filesystem (see
 [deleting a note](data-and-settings.md#deleting-a-note)). Nothing is kept to
 restore a removed note from; it is recovered from the Git history of the notes
-filesystem by hand for now. For a missing note, `GET /v1/notes/{id}/recovery` (`notes:read`) previews and
+filesystem by hand for now. For a missing note, `GET /v1/notes/{id}/recovery`
+(`notes:read`) previews and
 `POST /v1/notes/{id}/restore` (`notes:read` and `notes:write`) explicitly restores it from its verified matching filing copy without
 claiming a committed removal (`evidence_pending: true`, empty `removal_commit`).
 Confirmation is bound to the note ID, destination and content hash, and restore
