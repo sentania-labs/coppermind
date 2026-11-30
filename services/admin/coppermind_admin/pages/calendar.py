@@ -130,20 +130,40 @@ def router(wiring: Wiring) -> APIRouter:
                     f'Two calendar files disagree about "{e(conflict["title"])}"',
                 )
                 continue
-            differs = e(conflict["differs"]) or "the details"
+            differs = e(conflict["differs"])
+            changes = conflict["differences"]
+
+            def label_of(row: dict[str, Any]) -> str:
+                if row["label"] == "attendees":
+                    return "Invited only in this file"
+                return row["label"].capitalize()
+
+            def value_of(row: dict[str, Any], value: str) -> str:
+                if not value:
+                    return "<i>nothing</i>"
+                return meeting_when(value, ctx) if row["kind"] == "time" else e(value)
 
             def side(
                 version: dict[str, Any],
                 pick: str,
                 note: str,
+                which: str,
                 fields: dict[str, Any] = fields,
                 title: str = conflict["title"],
+                changes: list[dict[str, Any]] = changes,
             ) -> str:
+                # Only what differs is marked, so the two copies never look identical
+                # while the page says they are not.
+                shown = "".join(
+                    f'<div><span class="k">{e(label_of(row))}:</span> '
+                    f"<mark>{value_of(row, row[which])}</mark></div>"
+                    for row in changes
+                )
                 return (
                     f'<div class="cmp"><div class="k">In "{e(version["file"])}", added '
                     f"{ui.date_only(version['added'], ctx.zone)}.{note}</div>"
                     f"<b>{e(version['title'] or title)}</b>"
-                    f"<div><mark>{meeting_when(version['start'], ctx)}</mark></div>"
+                    f"<div>{meeting_when(version['start'], ctx)}</div>{shown}"
                     '<div class="actions">'
                     + ui.btn("Use this one", "/admin/calendar/choose", "", {**fields, "pick": pick})
                     + "</div></div>"
@@ -155,8 +175,8 @@ def router(wiring: Wiring) -> APIRouter:
                 f"cannot tell which is right. What differs: {differs}. Not sure? Look at the "
                 "meeting in your calendar app: whichever it shows there is the right one.</p>"
                 '<div class="two">'
-                + side(stored, "stored", " Coppermind is using this one for now.")
-                + side(other, "incoming", "")
+                + side(stored, "stored", " Coppermind is using this one for now.", "stored")
+                + side(other, "incoming", "", "incoming")
                 + "</div>",
                 f'Two calendar files disagree about "{e(conflict["title"])}"',
             )
