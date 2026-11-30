@@ -594,8 +594,17 @@ async def reconcile_once(
                     if observed is None:
                         removal = store.note_history.evidence(row.id, row.path, row.content_hash)
                         if removal is None:
-                            from coppermind_store.filing import vanished_removal
+                            from coppermind_store.filing import (
+                                filing_in_flight,
+                                vanished_removal,
+                            )
 
+                            if not filing_in_flight(store, row.id):
+                                # Deleted by hand after an edit Git had not yet recorded: the
+                                # file is gone from where it was and Git saw it go, which is a
+                                # deletion whatever the last bytes were.
+                                removal = store.note_history.removal_at(row.id, row.path)
+                        if removal is None:
                             removal, reason = vanished_removal(store, row)
                             if removal is None and reason:
                                 values = {
@@ -1516,11 +1525,42 @@ def _log_unresolved(store: LocalStore, unresolved: dict[str, list[str]]) -> None
     store._logged_collisions = current
 
 
+# What a recorded collision reason says right after the path it is about.
+_COLLISION_MARKERS = (" is a symbolic link", " is a copy of this note", " carries ")
+_SHARED_IDENTITY = " carries this note identity"
+
+
+def collision_path(reason: str) -> str:
+    """The path a recorded collision is about. The reason always starts with it."""
+    for marker in _COLLISION_MARKERS:
+        if marker in reason:
+            return reason.split(marker, 1)[0]
+    return ""
+
+
+def _still_there(root: Path, reasons: list[str]) -> list[str]:
+    """The recorded collisions whose files are still on disk.
+
+    The record is the last pass's view, and a person can settle a copy by hand, by
+    deleting it or giving it an identity of its own, in the moments before the next pass.
+    A file that is gone no longer collides with anything. A shared identity is a pair, so
+    when one side of it is gone the other has nothing left to collide with.
+    """
+    present = [r for r in reasons if (p := collision_path(r)) and os.path.lexists(root / p)]
+    shared = [r for r in present if r.endswith(_SHARED_IDENTITY)]
+    if len(shared) < 2:
+        present = [r for r in present if r not in shared]
+    return present
+
+
 async def note_collisions(store: LocalStore, note_id: str) -> list[str]:
-    """What the last pass recorded about other files carrying this note's identity."""
+    """What the last pass recorded about other files carrying this note's identity.
+
+    Only what is still true on disk: a copy settled since that pass is not listed.
+    """
     try:
         async with store.session_factory() as session:
-            return list(
+            reasons = list(
                 (
                     await session.scalars(
                         sa.select(RecordedRejection.reason)
@@ -1534,6 +1574,7 @@ async def note_collisions(store: LocalStore, note_id: str) -> list[str]:
             )
     except (SQLAlchemyError, OSError) as exc:
         raise MetadataUnavailable(str(exc)) from exc
+    return await asyncio.to_thread(_still_there, store.notes_root, reasons)
 
 
 def _values_for(

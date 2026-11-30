@@ -303,6 +303,29 @@ class GitHistory:
                 )
         return None
 
+    def removal_at(self, note_id: str, path: str) -> Removal | None:
+        """The newest removal Git records of a file carrying this identity at `path`.
+
+        `evidence` also asks for the bytes the mirror last read. That keeps a note whose
+        last edit Git never saw from being called deleted. Here the file is simply gone
+        from where it was, Git has recorded that, and no file of that identity is left
+        anywhere in HEAD (a move is not a removal), so the note was deleted.
+        """
+        candidates = self.removed.get(note_id, [])
+        latest = candidates[0][0] if candidates else None
+        for commit, blob, old_path, data in candidates:
+            if commit != latest:
+                break
+            if old_path == path:
+                return Removal(
+                    note_id=note_id,
+                    path=path,
+                    content_hash=content_hash(data),
+                    removal_commit=commit,
+                    blob=blob,
+                )
+        return None
+
 
 def publish_receipt(path: Path, data: bytes) -> None:
     """Publish only a complete fsynced file, without replacing an existing receipt."""

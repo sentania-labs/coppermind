@@ -84,6 +84,17 @@ def remember_note(store, plan: dict, note) -> None:
     _save(store.control.store.state_dir / "filing" / f"{note.id}.json", plan)
 
 
+def filing_in_flight(store, note_id: str) -> bool:
+    """Whether filing has this note part way: its file may be between two paths."""
+    path = store.control.store.state_dir / "filing" / f"{note_id}.json"
+    if not path.exists():
+        return False
+    try:
+        return json.loads(path.read_bytes()).get("complete") is False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def vanished_removal(store, row):
     """A committed removal of a journaled origin proves a vanished move's removal."""
     from coppermind_store.note_history import Removal
