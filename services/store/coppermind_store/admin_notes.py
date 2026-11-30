@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,8 +32,10 @@ from coppermind.store_protocol import (
 )
 from coppermind_store.admin_features import feature_state
 from coppermind_store.ai_services import UNREACHABLE, Refused
+from coppermind_store.filing import VANISHED
 from coppermind_store.fs import content_hash, resolve
 from coppermind_store.note_lifecycle import SETTLING
+from coppermind_store.reconciler import ABSENCE_CONFIRMED_AFTER, SAID_GONE
 
 if TYPE_CHECKING:
     from coppermind_store.notes import LocalStore
@@ -46,16 +48,16 @@ STUCK_KINDS = {
     "unparsed": "unreadable",
     "unreadable_note": "unreadable",
 }
-# A note deleted on a device is first seen as missing, and its records are removed once the
-# history of the notes has recorded the removal: a few minutes at most. Until this long has
-# passed a vanished note is not called a problem.
-MISSING_GRACE = timedelta(minutes=15)
+# A note deleted on a device is first seen as missing. Its records are removed once Git has
+# recorded the removal, a few minutes at most, and otherwise once it has stayed absent this
+# long. Until then nothing is said about it: it is being dealt with.
+MISSING_GRACE = ABSENCE_CONFIRMED_AFTER
 # The reason the scan records for a page Coppermind keeps about a person or a company.
 OWN_PAGE = "dossier marker"
 # The summary a note had before "Write the summary again", kept until the note is reviewed.
 EARLIER_SUMMARY = "meeting-summaries-earlier/"
-# Missing notes their owner has said are gone on purpose, so they stop being listed as problems.
-GONE = "admin-gone-notes"
+# Missing notes their owner has said are gone on purpose. The next scan removes them.
+GONE = SAID_GONE
 
 
 def _recent(since: datetime) -> bool:
@@ -137,8 +139,12 @@ class AdminNotes:
             kind = STUCK_KINDS.get(problem.kind)
             if kind is None or not problem.note_id:
                 continue
-            if kind == "missing" and problem.note_id in gone:
-                # Its owner said it is gone on purpose. It is not a problem any more.
+            if kind == "missing" and (
+                problem.note_id in gone or not problem.reason.startswith(VANISHED)
+            ):
+                # A note that left the notes filesystem is removed without anyone being asked.
+                # The one that needs its owner vanished while Coppermind was filing it: only
+                # they can say whether to bring it back or that it is gone.
                 continue
             if kind == "notfiled" and SETTLING in self._filing_error(problem.note_id):
                 # Reviewed a moment ago and about to be filed. Nothing for anyone to fix.
@@ -166,8 +172,6 @@ class AdminNotes:
             entry["title"] = (row.title if row else None) or Path(row.path if row else note_id).stem
             entry["path"] = row.path if row else ""
             entry["when"] = (row.mtime or row.updated_at).isoformat() if row else ""
-            if entry["kind"] == "missing" and row and _recent(row.updated_at):
-                continue
             if entry["kind"] == "notfiled":
                 entry["why"], entry["reason"] = why_not_filed(self._filing_error(note_id))
             out.append(entry)
@@ -368,6 +372,9 @@ class AdminNotes:
                 result["can_restore"] = True
             except StoreError:
                 result["can_restore"] = False
+            # The one missing note its owner is asked about: it vanished while it was being
+            # filed. Any other is removed by itself.
+            result["asks"] = (row.state_reason or "").startswith(VANISHED)
         elif row.state == "unparsed":
             result["stuck"] = "unreadable"
             result["reason"] = row.state_reason or ""
@@ -686,9 +693,11 @@ class AdminNotes:
         return {"title": row.title or Path(row.path).stem, "already": False}
 
     async def gone_on_purpose(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Stop listing a missing note as a problem: its owner removed it on purpose.
+        """Take its owner's word that a missing note is gone on purpose.
 
-        Nothing is deleted. If the file ever returns the note is an ordinary note again.
+        The next complete scan that still finds its file absent removes what Coppermind
+        kept about it, the copy filing took included. If the file is back by then, the
+        note is an ordinary note again and the word is forgotten.
         """
         note_id = _note_id(payload)
         async with self.store.session_factory() as session:

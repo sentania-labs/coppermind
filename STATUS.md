@@ -806,15 +806,25 @@ in the tree, so do not read the absence as a decision to leave it out.
 ## Note deletion and recovery (working branch, not yet released)
 
 A complete reconciliation scan first follows IDs across paths. An absent note
-stays `missing` until Git contains a committed removal with the same identity,
-path, and exact last-observed contents, and that ID is absent from the current
-Git tree. An absent or disabled Git repository cannot establish a deletion. A
-missing note leaves active search, review counts, filing, and path ownership;
-the listing API can filter it explicitly. A returning identity recovers
-automatically at its observed path, subject to the existing publication rules.
+is `missing` until it is removed, which happens without a card or a click. Git
+containing a committed removal with the same identity and path, with that ID
+absent from the current Git tree, removes it at once. The last-observed contents
+need not match: a note deleted by hand after an edit Git had not yet recorded is
+still deleted, unless filing is in flight for it. A note Git cannot speak for
+(made and deleted between two snapshots, moved before it was deleted, kept out
+of history, or any note while Git is absent or disabled) is removed once it has
+stayed absent for 15 minutes on complete scans. Neither happens on an incomplete
+or failed scan, nor unless a note the mirror already knew when this one went
+absent is still on disk: without that witness the notes filesystem is treated
+as unavailable, and nothing is removed whatever Git records. The only note the
+mirror knows is the exception, when Git records its removal. Missing notes an
+earlier release left behind go the same way after an upgrade. A missing note
+leaves active search, review counts, filing, and path ownership; the listing API
+can filter it explicitly. A returning identity recovers automatically at its
+observed path, subject to the existing publication rules.
 
-Once Git records the removal, the store removes what it kept about the note in
-the same pass: its mirror row, search entry, saved filing journal, what dossiers
+When a note is removed, the store removes what it kept about it in the same
+pass: its mirror row, search entry, saved filing journal, what dossiers
 and voices learned from it, and the recording sources only it opened, unless a
 live note still cites them. A merged-away recording note is removed the same way.
 There is no recovery copy, keep time, Deleted tab or clean-up step; Git history
@@ -837,10 +847,11 @@ destination or a returned identity. Confirmation is recorded under
 request, reconcile and inspect the note before retrying; an already returned
 note is never overwritten.
 
-A note that vanished while filing was moving it keeps `missing` with a
-`state_reason` naming the last known hash, and Problems lists it.
-If the last observed edit never reached Git, the note stays missing rather
-than pretending that an older version is exact.
+A note that vanished while filing was moving it (its journal unfinished) keeps
+`missing` with a `state_reason` naming the last known hash, and lasting absence
+never removes it. It is the one missing note Admin lists for its owner, to
+bring back when a verified copy is held or to say is gone on purpose; saying so
+removes it on the next scan. A note whose filing finished is removed like any other.
 Git lookups use bounded object batches and cache only requested absent
 identities per HEAD and schema identity key, not one history process per note.
 Traversal errors fail the scan instead of silently turning inaccessible

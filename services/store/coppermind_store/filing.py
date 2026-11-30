@@ -84,25 +84,51 @@ def remember_note(store, plan: dict, note) -> None:
     _save(store.control.store.state_dir / "filing" / f"{note.id}.json", plan)
 
 
+def filing_in_flight(store, note_id: str) -> bool:
+    """Whether filing has this note part way: its file may be between two paths."""
+    path = store.control.store.state_dir / "filing" / f"{note_id}.json"
+    if not path.exists():
+        return False
+    try:
+        return json.loads(path.read_bytes()).get("complete") is False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+# How a missing note's reason starts when its file vanished while it was being filed. That
+# is the one missing note left for its owner, and Admin knows it by these words.
+VANISHED = "File vanished between filing paths"
+
+
 def vanished_removal(store, row):
-    """A committed removal of a journaled origin proves a vanished move's removal."""
+    """A committed removal of a journaled origin proves a vanished move's removal.
+
+    Answers the removal, or else the reason to record on the missing row. The reason is
+    None unless filing has the note part way. A reason means only Git or its owner can say
+    it is gone: lasting absence alone never removes it, because the journal may hold the
+    only bytes left of a move that went wrong. A note whose filing finished and was then
+    deleted has no reason: it is judged like any other note.
+    """
     from coppermind_store.note_history import Removal
 
     path = store.control.store.state_dir / "filing" / f"{row.id}.json"
     if not path.exists():
         return None, None
-    reason = f"File vanished between filing paths; last known hash {row.content_hash}"
+    in_flight = filing_in_flight(store, row.id)
+    reason = f"{VANISHED}; last known hash {row.content_hash}"
+
+    def unresolved(why: str):
+        return None, (f"{reason}; {why}" if in_flight else None)
+
     try:
         plan = json.loads(path.read_bytes())
         copies = plan.get("copies", [])
-        if not copies and plan.get("complete") is not False:
-            return None, None
         current = next((c for c in reversed(copies) if c["hash"] == row.content_hash), None)
         if current is None:
-            return None, reason + "; no matching filing copy is available"
+            return unresolved("no matching filing copy is available")
         data = base64.b64decode(current["content"], validate=True)
         if content_hash(data) != row.content_hash:
-            return None, reason + "; filing copy failed hash verification"
+            return unresolved("filing copy failed hash verification")
         for copy in copies:
             evidence = store.note_history.evidence(row.id, copy["path"], copy["hash"])
             if evidence is not None:
@@ -113,9 +139,9 @@ def vanished_removal(store, row):
                     removal_commit=evidence.removal_commit,
                     blob=evidence.blob,
                 ), None
-        return None, reason + "; awaiting Git evidence of removal"
+        return unresolved("awaiting Git evidence of removal")
     except (OSError, ValueError, KeyError, TypeError):
-        return None, reason + "; filing receipt is unreadable"
+        return unresolved("filing receipt is unreadable")
 
 
 def _copy(path: Path, data: bytes) -> None:

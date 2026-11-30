@@ -406,7 +406,54 @@ through any route).
 
 ## Deleting a note
 
-When Git records the removal of a note file, the reconciler removes what the
+A note whose file its owner removed from the notes filesystem, by any ordinary
+action in Obsidian including deleting a whole folder, is removed without anyone
+being asked. A complete scan first finds it absent (`missing`). It is then
+removed by the first of these that holds:
+
+- Git records the removal of that note at the path the mirror last saw it at,
+  and no file in the current Git tree carries its identity. The bytes need not
+  be the ones the mirror last read, so an edit Git never saw does not hold the
+  note back. While filing is in flight for the note this is not used, and the
+  exact journaled bytes must match instead.
+- It has stayed absent for 15 minutes on complete scans. This covers what Git
+  cannot speak for: a note made and deleted between two snapshots, one moved
+  before it was deleted, one in a folder kept out of history, and every note
+  while Git history is off or unreadable. For those 15 minutes every scan must
+  have been complete, no note may have come back from `missing`, and the store
+  must have been running: a scan that deferred a file or failed, or a note
+  returning, is a notes filesystem still being delivered or not being watched,
+  and starts the 15 minutes again.
+- Its owner said in Admin that it is gone on purpose. That is taken at the
+  next complete scan that still finds the file absent, with no further test.
+
+Neither of the first two ever applies on a scan that deferred a file or on a
+scan that failed. Nor does either apply unless another note vouches for the
+notes filesystem: one the mirror already knew when this note went absent, and
+whose file is on disk now. Without such a witness the volume is treated as
+unavailable (unmounted, emptied, the wrong one, or still being restored) and
+nothing is removed, whatever Git records. The Git helper snapshots an emptied
+volume as faithfully as a real deletion, so its record is not enough there,
+and a note that arrives afterwards is no witness, because the store writes a
+new note onto an empty mount point as readily as onto the real one. The notes
+stay `missing`, are listed nowhere in Admin, the store logs it once, and they
+are ordinary notes again when their files return. The one exception is the
+only note the mirror knows: when Git records its removal it is removed, that
+being a person deleting the one note they have.
+
+The one missing note left for its owner is one that vanished while Coppermind
+was filing it, its filing journal still unfinished (`state_reason` starts `File
+vanished between filing paths`). A note filed earlier and deleted since is not one
+of them: it goes by the rules above, without a card.
+Coppermind cannot tell a deletion from a move of its own that went wrong, and
+the filing journal may hold the only bytes left, so lasting absence never
+removes it. Admin lists it under Notes with It is gone on purpose, and with
+Bring back the last version when a verified copy is held. No other missing
+note is listed. Missing notes an earlier release left listed are removed by
+the same rules after an upgrade: 15 minutes after the upgraded store starts,
+or on its first scan for the ones their owner had already said were gone.
+
+When a note is removed, the reconciler removes what the
 store kept about it in the same pass: the mirror row and its `note_sources`, the
 search entry, the saved filing journal `/data/state/filing/<id>.json`, what the
 people and companies pages (dossier facts, and automatic dossier pages only it
@@ -418,9 +465,8 @@ vault's Git history is never written and is the only safety net: a deleted note 
 recovered from it by hand for now. Files go first and the row last, so a removal
 that stops part way is found and finished on the next pass.
 
-A note merely absent, with no Git record of its removal, stays `missing`. A missing
-note with a verified saved filing copy can be restored from it; the restore record
-is written under `/data/state/note-restores/`. Admin's own destructive file actions
+A missing note with a verified saved filing copy can be restored from it; the
+restore record is written under `/data/state/note-restores/`. Admin's own destructive file actions
 (delete a note, replace, keep original or copy) delete the file and keep nothing.
 
 Upgrading runs migration 0016 once: it removes `deleted` mirror rows (except one
