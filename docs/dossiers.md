@@ -83,7 +83,8 @@ enrichment considers every configured blank
 field using selected field and tag guidance, note/source text, and relevant
 active dossier facts. It sends at most 20 matching dossiers, including direct
 relationship targets, with at most 40 active facts each. The existing total input
-limit still applies before transmission. All supplied content is untrusted data;
+limit still applies before transmission; a note over it is cut to fit as described in
+[calendar enrichment](calendar-enrichment.md). All supplied content is untrusted data;
 there are no tools or external retrieval. Unique full-name matches select context,
 not identity merges; ambiguous names remain unresolved.
 

@@ -210,7 +210,9 @@ part was (numbers only, never text) and the log line says the same. The owner re
 the note was read in part on its card in Review and in its history. Only when the
 properties of the note and the fields to fill are themselves larger than the limit is the
 job refused; it says so in the same places, with the numbers and what the owner can do
-(shorten the note, or have the limit raised). A job refused for size by an earlier release
+(shorten the note, or have the limit raised). The job that adds the people and companies of
+a reviewed note to their pages is not cut this way: it only halves its transcript excerpts,
+can still be refused for size, and the note's history says so. A job refused for size by an earlier release
 is tried again by itself after the upgrade. A recording over `summary_max_input_chars`
 still fails its job and is tried again when that limit is changed; the card says so in
 plain words. The model has
