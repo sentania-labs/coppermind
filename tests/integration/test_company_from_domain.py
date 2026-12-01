@@ -8,7 +8,7 @@ Every person and company here is made up.
 from coppermind_store.entities import dossier_marker
 from coppermind_store.reconciler import reconcile_once
 
-from coppermind.entities import EntityInput
+from coppermind.entities import EntityInput, EntityQuery
 from coppermind.store_protocol import CreateNote
 from tests.integration.by_hand import page, pass_and_wait, properties, set_property
 
@@ -281,3 +281,83 @@ async def test_two_notes_naming_one_company_say_the_unclear_line_once_and_a_dele
     await reconcile_once(store)
     await reconcile_once(store, full=True)
     assert lines(store, companies(store)["Brightwater Holdings"]) == []
+
+
+async def test_a_domain_named_like_a_company_already_known_goes_to_that_company(store):
+    my_domains(store)
+    await store.entities.create(EntityInput(kind="company", name="Quill Harbor"))
+    await meeting(store, "Intro", ME, "pat.reyes@quill-harbor.test")
+    await reconcile_once(store)
+    assert list(companies(store)) == ["Quill Harbor"]
+    company = companies(store)["Quill Harbor"]
+    assert domains(store, company) == ["quill-harbor.test"]
+    pat = person(store, "pat.reyes@quill-harbor.test")
+    assert properties(store, {"id": pat.id})["company"] == ["Quill Harbor"]
+
+
+def said(entity, note, *predicates):
+    return sorted(
+        {
+            f.predicate
+            for f in entity.facts
+            if f.state == "confirmed"
+            and f.evidence.note_id == note.id
+            and f.predicate in predicates
+        }
+    )
+
+
+def attended(store, who, note):
+    ledger = store.entities.load()
+    return sorted(
+        ledger.entities[f.target].name
+        for f in who.facts
+        if f.state == "confirmed"
+        and f.evidence.note_id == note.id
+        and f.predicate == "attended a meeting for"
+    )
+
+
+async def test_taking_a_domain_off_a_company_takes_back_what_only_the_domain_said(store):
+    my_domains(store)
+    utilities = await store.entities.create(
+        EntityInput(kind="company", name="Brightwater Utilities")
+    )
+    set_property(store, utilities, "domains", ["brightwater.test"])
+    norvale = await store.entities.create(EntityInput(kind="company", name="Norvale Power"))
+    set_property(store, norvale, "domains", ["norvale.test"])
+    note = await meeting(
+        store, "Joint call", ME, "jo.lind@brightwater.test", account="Norvale Power"
+    )
+    await reconcile_once(store)
+    # The note names Norvale; Jo's address is what brings Brightwater in.
+    assert said(companies(store)["Brightwater Utilities"], note, "met with", "mentioned") == [
+        "mentioned",
+        "met with",
+    ]
+    jo = person(store, "jo.lind@brightwater.test")
+    assert attended(store, jo, note) == ["Brightwater Utilities", "Norvale Power"]
+
+    set_property(store, utilities, "domains", [])
+    await reconcile_once(store)
+    assert said(companies(store)["Brightwater Utilities"], note, "met with", "mentioned") == []
+    jo = person(store, "jo.lind@brightwater.test")
+    assert attended(store, jo, note) == ["Norvale Power"]
+    assert properties(store, {"id": jo.id})["company"] == []
+    met = await store.entities.list(
+        EntityQuery(kind="company", relationship="met with", target=jo.id)
+    )
+    assert [item["name"] for item in met["items"]] == ["Norvale Power"]
+    # What the note itself says is untouched, and the domain put back brings the rest back.
+    assert said(companies(store)["Norvale Power"], note, "met with", "mentioned") == [
+        "mentioned",
+        "met with",
+    ]
+    set_property(store, utilities, "domains", ["brightwater.test"])
+    await reconcile_once(store)
+    assert said(companies(store)["Brightwater Utilities"], note, "met with", "mentioned") == [
+        "mentioned",
+        "met with",
+    ]
+    jo = person(store, "jo.lind@brightwater.test")
+    assert attended(store, jo, note) == ["Brightwater Utilities", "Norvale Power"]

@@ -1121,6 +1121,11 @@ class EntityService:
             )
             company.version += 1
 
+        # What this pass finds each note saying of whom. A relationship a note gave once holds
+        # only while it still does: a company brought in by a person's address goes when the
+        # domain is taken off its page, though the note has not changed.
+        said: set[tuple[str, str, str, str | None]] = set()
+
         for note in notes.values():
             mentions: dict[str, Entity] = {}
             attendees: dict[str, Entity] = {}
@@ -1208,12 +1213,14 @@ class EntityService:
                     if owners.get(domain) or domain in gone or not DOMAIN.fullmatch(domain):
                         continue
                     name = domain_name(domain)
+                    called = by_company.get(name.casefold(), [])
                     known_as = {
-                        self.resolved(ledger, match)
-                        for match in by_company.get(name.casefold(), [])
+                        found.id: found
+                        for match in called
+                        if (found := self.resolved(ledger, match)) is not None
                     }
-                    live = [m for m in known_as if m and not m.retired_at and not m.redirect]
-                    if len(live) > 1 or (known_as and not live):
+                    live = [m for m in known_as.values() if not m.retired_at and not m.redirect]
+                    if len(live) > 1 or (called and not live):
                         continue  # Two it could be, or one its owner deleted: not guessed.
                     if live:
                         company = live[0]
@@ -1239,6 +1246,7 @@ class EntityService:
                         (person, company, "attended a meeting for"),
                         (company, person, "met with"),
                     ):
+                        said.add((subject.id, note.id, predicate, other.id))
                         identity = digest(
                             [note.id, note.content_hash, subject.id, other.id, "account-v1"]
                         )
@@ -1348,6 +1356,7 @@ class EntityService:
                         "that is wrong.",
                     )
             for entity in mentions.values():
+                said.add((entity.id, note.id, "mentioned", None))
                 identity = digest([note.id, note.content_hash, entity.id, "metadata-v1"])
                 if recorded(entity, identity, note, "metadata-v1", "mentioned", note.title):
                     continue
@@ -1380,10 +1389,23 @@ class EntityService:
                     and current_sources is not None
                     and current_sources != fact.evidence.source_versions
                 )
+                # Only between subjects that are still there: a deleted or merged one is not
+                # read from notes at all, and what it had is kept for when it comes back.
+                far = ledger.entities.get(fact.target) if fact.target else None
+                lapsed = (
+                    fact.evidence.extraction_version in {"account-v1", "metadata-v1"}
+                    and (entity.id, fact.evidence.note_id, fact.predicate, fact.target) not in said
+                    and not (entity.retired_at or entity.redirect)
+                    and (
+                        fact.target is None
+                        or (far is not None and not (far.retired_at or far.redirect))
+                    )
+                )
                 if (
                     supporting is None
                     or supporting.content_hash != fact.evidence.note_hash
                     or sources_changed
+                    or lapsed
                 ):
                     if fact.state == "confirmed":
                         fact.state = "withdrawn"

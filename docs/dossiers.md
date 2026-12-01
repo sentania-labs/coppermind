@@ -130,7 +130,9 @@ domains, or the one domain they write from already belongs to another company, t
 away once you fill `domains` in yourself.
 
 What you set by hand always wins: a `company` you write on a person's page, and a domain you add
-to or take off a company's page, are never overwritten. An explicit evidenced `organization`
+to or take off a company's page, are never overwritten. Take a domain off a company's page and
+the meetings that only its people's addresses had brought to that company stop counting as
+meetings with it; put the domain back and they count again. An explicit evidenced `organization`
 fact also gives a person their company.
 Existing reviewed notes contribute on refresh. The API also accepts evidenced prose claims from a
 reviewed note. All such claims count immediately; there is no proposed state.
