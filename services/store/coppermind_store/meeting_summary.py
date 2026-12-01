@@ -117,6 +117,11 @@ async def prepare(
             "the summary yourself. Whoever runs the server can raise the limit "
             "(summary_max_input_chars in Coppermind's saved configuration) if the model has "
             "room for the transcript and the answer.",
+            f"The recording comes to {size:,} characters and the model is set to read "
+            f"{assignment.summary_max_input_chars:,} at once for a summary, so this note was "
+            "not filled in. Use a model that takes more, or write the summary yourself, or "
+            "have whoever runs Coppermind raise the summary limit (summary_max_input_chars in "
+            "Coppermind's saved configuration), and the note is then tried again by itself.",
         )
     return evidence
 

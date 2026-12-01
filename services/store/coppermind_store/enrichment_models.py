@@ -58,6 +58,13 @@ class EnrichmentJob(ContextModel):
     error_rule: str = ""
     input_size: int | None = None
     input_limit: int | None = None
+    # How much of the request each part was before anything was cut: numbers only.
+    input_parts: dict[str, int] = Field(default_factory=dict)
+    # The way requests were fitted to the limit when this job last ran. A job that failed on
+    # size under an earlier way is asked again by itself after an upgrade.
+    fit_version: int = 0
+    # Said to the owner when the note was read in part, in whole sentences.
+    trimmed: str = Field(default="", max_length=2000)
     # The start of the model's reply (bounded) kept on a failed job, so Inspect can show
     # what the model said when its answer was refused. Empty when there was no reply.
     reply: str = Field(default="", max_length=4000)

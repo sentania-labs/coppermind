@@ -198,11 +198,24 @@ are excerpted: at most 12,000 characters are chosen around known attendees,
 accounts and dossier names, and the job records how many characters were
 omitted. Dossier selection is bounded and includes
 only direct relationship targets, never the whole corpus. The maximum input
-defaults to 60,000 characters and can be raised to 200,000; existing configured
-limits stay in force. Other input that is still oversized fails before
-transmission; the job states the
-actual size against the limit and links to Maximum note and transcript
-characters under Processing limits. The model has
+defaults to 60,000 characters and can be raised to 200,000 in Coppermind's saved
+configuration (`max_input_chars`); existing configured limits stay in force. A note is
+never refused for being long. When the request is over the limit it is cut in a fixed
+order, the parts the model can most do without first: meetings far from the note's time
+(the five nearest, and any tied to the note, are kept), pages about people the note does
+not name, what the tags mean, the recording's excerpts, then what is left of those, and
+the note's own text last, as its start, its headings and the paragraphs that carry names,
+dates and decisions. The request says what was left out, the job records how large each
+part was (numbers only, never text) and the log line says the same. The owner reads that
+the note was read in part on its card in Review and in its history. Only when the
+properties of the note and the fields to fill are themselves larger than the limit is the
+job refused; it says so in the same places, with the numbers and what the owner can do
+(shorten the note, or have the limit raised). The job that adds the people and companies of
+a reviewed note to their pages is not cut this way: it only halves its transcript excerpts,
+can still be refused for size, and the note's history says so. A job refused for size by an earlier release
+is tried again by itself after the upgrade. A recording over `summary_max_input_chars`
+still fails its job and is tried again when that limit is changed; the card says so in
+plain words. The model has
 no tools, URL fetches, or write access. It returns structured suggestions;
 Coppermind checks supplied identities, exact evidence quotes, and schema rules.
 Ambiguous matches can remain unresolved. Calendar invitees cannot become

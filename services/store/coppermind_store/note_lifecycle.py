@@ -760,6 +760,8 @@ class NoteLifecycle:
                     "suggestion_error": job.error if job and job.state == "failed" else "",
                     # The same failure in whole sentences, for the banner on the review page.
                     "suggestion_plain": job.plain if job and job.state == "failed" else "",
+                    # That only part of a long note was read, when it was.
+                    "suggestion_trimmed": job.trimmed if job and job.state != "failed" else "",
                     "speaker_notice": speaker_names.OMITTED_NOTICE
                     if job and (job.evidence.get("speaker_review") or {}).get("omitted")
                     else job.notice
