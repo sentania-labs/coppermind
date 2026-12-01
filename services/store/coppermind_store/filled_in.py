@@ -338,9 +338,9 @@ async def add_missing_context(context: Any) -> int:
             note = await context.store.get_note(job.note_id)
             if not blank(note.frontmatter.get(key)):
                 continue
-            event = event_of(context.read("recording-writeups/" + job.id, {}))
-            if event is None:
-                event = await _meeting_of(context, note)
+            event = await _named_meeting(
+                context, note, event_of(context.read("recording-writeups/" + job.id, {}))
+            )
             kept = recorded(context, note.id)
             changes = fill(context, note.frontmatter, {}, kept, event)
             if set(changes) != {key}:
@@ -365,6 +365,21 @@ async def add_missing_context(context: Any) -> int:
         log.warning("%d notes could not be given a context; giving up", failed)
     context.write(CONTEXT_FILLED, {"at": now, "notes": added, "failed": failed})
     return added
+
+
+async def _named_meeting(
+    context: Any, note: Any, saved: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The meeting the note names now. The write-up's saved meeting is used only while it is that
+    one: choosing another meeting, or none, at review changes the note and not the write-up, and
+    a context must follow the note the owner has."""
+    assignment = context.config().assignments["enrichment"]
+    named = note.frontmatter.get(assignment.event_key(note.frontmatter))
+    if not named or not isinstance(named, str):
+        return None
+    if saved is not None and saved.get("event_id") == named:
+        return saved
+    return await _meeting_of(context, note)
 
 
 async def _meeting_of(context: Any, note: Any) -> dict[str, Any] | None:

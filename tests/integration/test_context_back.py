@@ -43,6 +43,14 @@ def keep_meeting(context, job, event):
     context.write("recording-writeups/" + job.id, {**saved, "calendar": {"event": event}})
 
 
+async def name_meeting(store, note, event_id):
+    """What a recording's note carries once its meeting is matched: the meeting property."""
+    current = await store.get_note(note.id)
+    await store.patch_frontmatter(
+        note.id, PatchFrontmatter(set={"meeting": event_id}), current.content_hash
+    )
+
+
 async def properties_on_disk(store, note_id):
     note = await store.get_note(note_id)
     return fm.parse((store.notes_root / note.path).read_text())[0]
@@ -85,6 +93,8 @@ async def test_notes_written_without_a_context_get_one_once_and_nothing_else_cha
         ]
         keep_meeting(context, inside[0], INTERNAL_MEETING)
         keep_meeting(context, customer[0], CUSTOMER_MEETING)
+        await name_meeting(store, inside[1], "evt-in")
+        await name_meeting(store, customer[1], "evt-out")
         await store.patch_frontmatter(
             personal[1].id, PatchFrontmatter(set={"type": "personal"}), personal[1].content_hash
         )
@@ -92,6 +102,7 @@ async def test_notes_written_without_a_context_get_one_once_and_nothing_else_cha
             kept[1].id, PatchFrontmatter(set={"context": "internal"}), kept[1].content_hash
         )
         keep_meeting(context, kept[0], CUSTOMER_MEETING)
+        await name_meeting(store, kept[1], "evt-out")
         before = {
             n.id: await properties_on_disk(store, n.id)
             for _, n in (inside, customer, personal, kept, unknown)
@@ -183,3 +194,29 @@ async def test_a_retry_waits_and_a_note_that_keeps_failing_ends_the_pass(store, 
         assert len(calls) == filled_in.CONTEXT_ATTEMPT_LIMIT
         assert context.read(filled_in.CONTEXT_FILLED, None) is not None
         assert "context" not in await properties_on_disk(store, note.id)
+
+
+async def test_the_context_follows_the_meeting_the_note_names_not_the_one_first_matched(
+    store, monkeypatch
+):
+    """The owner chose another meeting, or none, at review: that changes the note and not the
+    saved write-up, which still holds the first match."""
+
+    async def calendar(note):
+        return [INTERNAL_MEETING, CUSTOMER_MEETING]
+
+    async with Service(reply=reply(TOM)) as service:
+        context = await lifecycle(store, service)
+        answering(context, [])
+        context.calendar_candidates = calendar
+        switched = await record(store, context, "plaud/rec-1", AUDIO)
+        removed = await record(store, context, "plaud/rec-2", AUDIO + b"2")
+        # Both were first matched to the customer meeting.
+        keep_meeting(context, switched[0], CUSTOMER_MEETING)
+        keep_meeting(context, removed[0], CUSTOMER_MEETING)
+        await name_meeting(store, switched[1], "evt-in")
+        set_domains(store, [WORK], [PERSONAL])
+
+        assert await filled_in.add_missing_context(context) == 1
+        assert (await properties_on_disk(store, switched[1].id))["context"] == "internal"
+        assert "context" not in await properties_on_disk(store, removed[1].id)
