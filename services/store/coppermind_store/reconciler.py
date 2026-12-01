@@ -738,7 +738,6 @@ async def reconcile_once(
         else Watch(
             present_since=trust.present_since,
             now=scan_started,
-            wait=ABSENCE_CONFIRMED_AFTER,
             confirmed=lambda since: trust.absence(since, scan_started),
         )
     )

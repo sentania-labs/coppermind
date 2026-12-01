@@ -16,7 +16,7 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -60,8 +60,6 @@ DELIMITER = "<!-- coppermind:dossier -->\n"
 MARKER = re.compile(r"(?m)^<!-- coppermind:dossier(?: id=([A-Za-z0-9_-]*))? -->\r?\n")
 WIKI_TARGET = re.compile(r"!?\[\[([^\]#|\\]+)")
 FACT_LINE = re.compile(r"^- (.*?) <!-- fact:([A-Za-z0-9_-]+) -->$", re.MULTILINE)
-# A line Coppermind says once about an address it did not move. Its owner may delete it.
-ABOUT_LINE = re.compile(r"^.* <!-- about:(\S+) -->$", re.MULTILINE)
 # Where what Coppermind keeps below the marker ends. Everything after it is the owner's.
 BLOCK_END = "<!-- coppermind:end -->\n"
 FACTS_HEADING = "## Facts found in meetings"
@@ -87,16 +85,11 @@ class Watch:
 
     present_since: datetime
     now: datetime
-    wait: timedelta
     confirmed: Callable[[datetime], bool]
 
     def gone(self, since: datetime) -> bool:
         """Whether a page absent since then may be taken as deleted by its owner."""
         return self.confirmed(since)
-
-    def stood(self, since: datetime) -> bool:
-        """Whether something first seen then has stayed that way long enough to speak of."""
-        return self.now - since >= self.wait
 
 
 def dossier_marker(identity: str) -> str:
@@ -264,7 +257,6 @@ def public(entity: Entity) -> dict[str, Any]:
             "page_move",
             "absent_since",
             "page_deleted",
-            "follow_name",
             "held",
         },
     )
@@ -492,37 +484,9 @@ def facts_shown(entity: Entity, ledger: EntityLedger) -> builtins.list[Fact]:
     )
 
 
-def holder(ledger: EntityLedger, entity: Entity, address: str) -> Entity | None:
-    """The other person whose page lists this address too."""
-    return next(
-        (
-            other
-            for other in ledger.entities.values()
-            if other.id != entity.id
-            and not other.redirect
-            and not other.retired_at
-            and (address in other.emails or address in other.held)
-        ),
-        None,
-    )
-
-
-def about_line(address: str, other: Entity) -> str:
-    return (
-        f"{label(address)} is also on [[{other.path.removesuffix('.md')}]], so Coppermind left "
-        "both people as they are. Same person: delete the page you do not want, and this page "
-        "takes over what it knew. Different people: take the address off one of the two pages. "
-        f"You can delete this line. <!-- about:{address} -->"
-    )
-
-
 def kept_block(entity: Entity, ledger: EntityLedger) -> str:
-    """What Coppermind keeps below the marker: anything it has to say once, then the facts."""
+    """What Coppermind keeps below the marker: the facts it found in reviewed notes."""
     lines: builtins.list[str] = []
-    for address, held in sorted(entity.held.items()):
-        other = holder(ledger, entity, address)
-        if held.said and not held.dismissed and other is not None:
-            lines += ["", about_line(address, other)]
     facts = facts_shown(entity, ledger)
     if facts:
         lines += ["", FACTS_HEADING, "", FACTS_NOTE, ""]
@@ -741,9 +705,6 @@ class EntityService:
             and name != entity.name
         ):
             rename(entity, name)
-            # The file takes the name its owner typed, so the two never disagree. A page its
-            # owner wrote before Coppermind knew it keeps the file name they gave it.
-            entity.follow_name = bool(prior)
             self.receipt(ledger, entity, "page name")
         domains = fields.get("domains")
         if (
@@ -784,12 +745,6 @@ class EntityService:
         written, tail = split_block(entity, block)
         entity.personal = owner_wrote(head) or bool(tail.strip())
         if entity.generated and written != entity.generated:
-            # A line Coppermind said once and its owner deleted is not said again.
-            for address in set(ABOUT_LINE.findall(entity.generated)) - set(
-                ABOUT_LINE.findall(written)
-            ):
-                if address in entity.held:
-                    entity.held[address].dismissed = True
             old = {identity: text for text, identity in FACT_LINE.findall(entity.generated)}
             changed = {identity: text for text, identity in FACT_LINE.findall(written)}
             for fact in list(entity.facts):
@@ -834,7 +789,6 @@ class EntityService:
                     line in old_lines
                     or line in {FACTS_HEADING, FACTS_NOTE, BLOCK_END.strip()}
                     or FACT_LINE.fullmatch(line)
-                    or ABOUT_LINE.fullmatch(line)
                 ):
                     gap = False
                 else:
@@ -1295,40 +1249,23 @@ class EntityService:
                     old_stem == f"{sanitize_stem(address)[:90]} {entity.id}"
                     for address in entity.emails
                 )
-                if not entity.follow_name and (
-                    not legacy
-                    or any(
-                        receipt.get("entity_id") == entity.id
-                        and receipt.get("action") == "page moved"
-                        for receipt in ledger.receipts
-                    )
+                if not legacy or any(
+                    receipt.get("entity_id") == entity.id and receipt.get("action") == "page moved"
+                    for receipt in ledger.receipts
                 ):
                     continue
+                folder = "People" if entity.kind == "person" else "Companies"
                 stem = sanitize_stem(entity.name)[:90]
                 while len(stem.encode("utf-8")) > 210:
                     stem = stem[:-1]
-                # A page keeps the folder its owner has it in; only its name changes.
-                parent = Path(entity.path).parent.as_posix()
-                own = "People" if entity.kind == "person" else "Companies"
-                folder = parent if entity.follow_name else own
                 new = f"{folder}/{stem}.md"
-                taken = (
+                if (
                     any(
-                        e.id != entity.id
-                        and e.path.casefold() == new.casefold()
-                        # A page folded into this one has given its name up to it.
-                        and not (entity.follow_name and self.resolved(ledger, e) is entity)
+                        e.id != entity.id and e.path.casefold() == new.casefold()
                         for e in ledger.entities.values()
                     )
                     or safe_path(self.store.notes_root, new).exists()
-                )
-                if entity.follow_name:
-                    if new.casefold() == entity.path.casefold():
-                        entity.follow_name = False  # Already named for what the page says.
-                        continue
-                    if taken or entity.generated is None:
-                        continue  # Another page has that name for now. Tried again each pass.
-                elif taken:
+                ):
                     new = f"{folder}/{stem} {entity.id}.md"
                 old_file = safe_path(self.store.notes_root, entity.path)
                 if not old_file.exists():
@@ -1372,7 +1309,6 @@ class EntityService:
                     "notes": notes,
                     "dossiers": dossiers,
                     "snapshots": {},
-                    "follow": entity.follow_name,
                 }
                 self.save(ledger)
                 self.move_checkpoint("intent")
@@ -1381,46 +1317,6 @@ class EntityService:
             old_file = safe_path(self.store.notes_root, old)
             new_file = safe_path(self.store.notes_root, new)
             original = base64.b64decode(plan["original"], validate=True)
-            follow = bool(plan.get("follow"))
-            if follow:
-                # Its owner renamed the page a moment ago and may well still be typing in it.
-                # Whatever they wrote in either copy since the move began goes with it, and
-                # nothing they do can leave the move stuck.
-                was = old_file.read_bytes() if old_file.exists() else None
-                now = new_file.read_bytes() if new_file.exists() else None
-                if was is None and now is None:
-                    entity.page_move = None  # Deleted meanwhile: judged as any missing page.
-                    self.save(ledger)
-                    continue
-                if now is None or was == now:
-                    assert was is not None
-                    carried = was  # Not copied yet, or both copies say the same.
-                elif was is None:
-                    carried = now  # The old copy is already gone.
-                elif was == original:
-                    # They wrote in the new copy. The old one holds nothing the new one lacks,
-                    # and goes first so no later pass can mistake it for the newer of the two.
-                    old_file.unlink()
-                    sync_directory(old_file.parent)
-                    carried = now
-                elif now == original:
-                    # They wrote in the old copy after it was copied: the new one takes it.
-                    staged = stage_bytes(new_file, was)
-                    try:
-                        commit_staged(staged, new_file)
-                    finally:
-                        staged.unlink(missing_ok=True)
-                    carried = was
-                else:
-                    entity.problem = (
-                        "This page was changed in both copies while it was being renamed; "
-                        "keep one and delete the other"
-                    )
-                    continue
-                if carried != original:
-                    original = carried
-                    plan["original"] = base64.b64encode(original).decode()
-                    self.save(ledger)
             if not new_file.exists():
                 if not old_file.exists() or old_file.read_bytes() != original:
                     entity.problem = (
@@ -1445,18 +1341,13 @@ class EntityService:
             )
             if old_file.exists():
                 if old_file.read_bytes() != original or new_file.read_bytes() != original:
-                    if follow:
-                        continue  # Typed in again just now: carried across on the next pass.
                     entity.problem = "Dossier changed during its move; resolve the copies"
                     continue
                 old_file.unlink()
                 sync_directory(old_file.parent)
             self.move_checkpoint("remove")
             entity.path, entity.page_move, entity.problem = new, None, None
-            followed, entity.follow_name = entity.follow_name, False
-            self.receipt(
-                ledger, entity, "page renamed" if followed else "email page migrated", old_path=old
-            )
+            self.receipt(ledger, entity, "email page migrated", old_path=old)
             self.save(ledger)
             self.move_checkpoint("complete")
         return blocked
@@ -1888,17 +1779,6 @@ class EntityService:
                 elif other.retired_at and other.page_deleted:
                     # That person's page is deleted, and only this page has their address.
                     self.fold(ledger, other, entity, "address")
-            for address, held in entity.held.items():
-                other = holder(ledger, entity, address)
-                # Said only once it has stood for a while: someone part way through deleting
-                # the other page has not left anything to explain.
-                if (
-                    not held.said
-                    and other is not None
-                    and other.absent_since is None
-                    and watch.stood(held.since)
-                ):
-                    held.said = True
             # A name just added to this page that was the name of a deleted page, or for a
             # company a domain just typed here that a deleted company had: the same subject,
             # as long as this is the only page that says so.
@@ -2179,8 +2059,6 @@ class EntityService:
                     new_stem = Path(entity.path).stem
                     if old_stem != new_stem:
                         rename(entity, new_stem)
-                        # The file name is what its owner chose last, so nothing moves it back.
-                        entity.follow_name = False
                     self.receipt(ledger, entity, "page moved", old_path=old)
                 elif len(paths) > 1:
                     entity.problem = "Multiple pages have this dossier identity; resolve the copies"

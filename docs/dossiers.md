@@ -41,10 +41,10 @@ after an upgrade.
 
 Fix a person or a company where you read about them, in Obsidian. There is no screen for it.
 
-- **Rename.** Rename the page, or change `name` in its properties. Either one changes the name,
-  the title and the file name, and notes that linked the old file name are pointed at the new one.
-  The old name is kept as an alias so older notes still find them. If another page already has
-  the file name, the file keeps its old name until that page is gone.
+- **Rename.** Rename the page in Obsidian, or change `name` in its properties. Renaming the page
+  changes the name and the title, and Obsidian points the links at the new file name. Changing
+  `name` in the properties changes the name and the title and leaves the file name as it is. Either
+  way the old name is kept as an alias so older notes still find them.
 - **Add how they are recognised.** Add an address to `email` or a name to `aliases` (for a
   company, a domain to `domains`). From then on a note that names that address or name lands on
   this page. Take one off and it stops.
@@ -61,8 +61,7 @@ Fix a person or a company where you read about them, in Obsidian. There is no sc
   page back, from Obsidian's file recovery or your trash, and they are back.
 
 What Coppermind will not guess. An address you add that is still on another page is left
-with both people, exactly as they are. If it stays that way for a quarter of an hour, the page
-you edited gets one line saying so, with what to do, and you can delete the line. When a
+with both people, exactly as they are, and nothing is written on either page. When a
 deleted page could belong to more than one page you kept, it is simply removed, and an address
 two kept pages both list goes to neither until you take it off one. Two people with the same
 name and their own addresses are never merged for the name alone.

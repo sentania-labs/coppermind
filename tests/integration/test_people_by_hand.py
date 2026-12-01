@@ -109,7 +109,6 @@ async def test_an_address_moved_from_one_page_to_another_simply_moves(store):
     await pass_and_wait(store)
     assert record(store, dana).emails == ["dana@one.test", "shared@one.test"]
     assert record(store, other).emails == ["sam@one.test"]
-    assert "about:" not in page(store, dana).read_text()
 
 
 @pytest.mark.parametrize("order", ["add then delete", "delete then add", "all at once"])
@@ -272,65 +271,50 @@ async def test_a_deleted_page_that_two_pages_could_be_is_simply_removed(store):
     assert not record(store, first).redirect and not record(store, second).redirect
 
 
-async def test_an_address_another_page_still_has_is_left_with_both_and_said_once(store):
+async def test_an_address_another_page_still_has_is_left_with_both_and_nothing_is_written(store):
     dana = await person(store, "Dana Reyes", "dana@one.test")
     sam = await person(store, "Sam Okoro", "sam@one.test")
     set_property(store, dana, "email", ["dana@one.test", "sam@one.test"])
+    typed = page(store, dana).read_text()
     await witness(store)
     await reconcile_once(store)
-    # Nothing moved, nothing merged, and the address stays where it was typed.
+    await time_passes(store)
+    await reconcile_once(store)
+    # Nothing moved, nothing merged, nothing said on the page, and the address stays where
+    # it was typed.
     assert record(store, dana).emails == ["dana@one.test"]
     assert record(store, sam).emails == ["sam@one.test"]
     assert properties(store, dana)["email"] == ["dana@one.test", "sam@one.test"]
-    # Not said at once: they may be about to delete the other page.
-    assert "sam@one.test is also on" not in page(store, dana).read_text()
-    await time_passes(store)
-    await reconcile_once(store)
-    text = page(store, dana).read_text()
-    line = next(row for row in text.splitlines() if "is also on" in row)
-    assert line.startswith(
-        "sam@one.test is also on [[People/Sam Okoro]], so Coppermind left both people as they are."
-    )
-    assert "You can delete this line." in line
-    assert text.index(line) > text.index(dossier_marker(dana["id"]))
-    assert "is also on" not in page(store, sam).read_text()
+    assert page(store, dana).read_text() == typed
     # A later mention still lands on the person who has the address.
     note = await meeting(store, "Later", "sam@one.test")
     await reconcile_once(store)
     assert landed_on(store, note) == ["Sam Okoro"]
-    # Deleted by its owner, the line is not written again.
-    path = page(store, dana)
-    path.write_text("\n".join(row for row in path.read_text().splitlines() if row != line) + "\n")
-    await reconcile_once(store)
-    await time_passes(store)
-    await reconcile_once(store)
-    assert "is also on" not in path.read_text()
-    assert properties(store, dana)["email"] == ["dana@one.test", "sam@one.test"]
 
 
-async def test_the_line_goes_when_the_other_page_is_deleted_and_the_two_become_one(store):
+async def test_two_pages_that_share_an_address_become_one_when_the_other_is_deleted(store):
     dana = await person(store, "Dana Reyes", "dana@one.test")
     sam = await person(store, "D Reyes", "dana@two.test")
     set_property(store, dana, "email", ["dana@one.test", "dana@two.test"])
     await pass_and_wait(store)
-    assert "is also on" in page(store, dana).read_text()
+    assert record(store, dana).emails == ["dana@one.test"]
     page(store, sam).unlink()
     await pass_and_wait(store)
     assert record(store, sam).redirect == dana["id"]
-    assert "is also on" not in page(store, dana).read_text()
     assert record(store, dana).emails == ["dana@one.test", "dana@two.test"]
 
 
-async def test_the_line_goes_when_the_address_is_taken_back_off_the_page(store):
+async def test_an_address_taken_back_off_the_page_does_not_follow_a_deleted_page(store):
     dana = await person(store, "Dana Reyes", "dana@one.test")
-    await person(store, "Sam Okoro", "sam@one.test")
+    sam = await person(store, "Sam Okoro", "sam@one.test")
     set_property(store, dana, "email", ["dana@one.test", "sam@one.test"])
     await pass_and_wait(store)
-    assert "is also on" in page(store, dana).read_text()
     set_property(store, dana, "email", ["dana@one.test"])
     await reconcile_once(store)
-    assert "is also on" not in page(store, dana).read_text()
-    assert "coppermind:end" not in page(store, dana).read_text()
+    page(store, sam).unlink()
+    await pass_and_wait(store)
+    assert record(store, sam).retired_at and not record(store, sam).redirect
+    assert record(store, dana).emails == ["dana@one.test"]
 
 
 async def test_a_deleted_person_does_not_come_back_by_address(store):
@@ -408,7 +392,7 @@ async def test_a_deleted_page_put_back_brings_the_person_back(store):
     assert landed_on(store, note) == ["Dana Reyes"]
 
 
-async def test_the_name_typed_in_the_properties_renames_the_file_and_its_links(store):
+async def test_the_name_typed_in_the_properties_changes_the_name_and_not_the_file(store):
     eric = await person(store, "Eric EM Murphy", "eric@one.test")
     linked = await store.create_note(
         CreateNote(
@@ -420,14 +404,14 @@ async def test_the_name_typed_in_the_properties_renames_the_file_and_its_links(s
     set_property(store, eric, "name", "Eric Murphy")
     await pass_and_wait(store)
     renamed = record(store, eric)
-    assert (renamed.name, renamed.path) == ("Eric Murphy", "People/Eric Murphy.md")
+    assert (renamed.name, renamed.path) == ("Eric Murphy", "People/Eric EM Murphy.md")
     assert renamed.aliases == ["Eric EM Murphy"]
-    assert people_pages(store) == ["Eric Murphy.md"]
+    assert people_pages(store) == ["Eric EM Murphy.md"]
     assert "# Eric Murphy\n" in page(store, eric).read_text()
     text = (store.notes_root / (await store.get_note(linked.id)).path).read_text()
-    assert text.count("[[People/Eric Murphy]]") == 2 and "Eric EM" not in text
+    assert text.count("[[People/Eric EM Murphy]]") == 2
     await reconcile_once(store)
-    assert people_pages(store) == ["Eric Murphy.md"]
+    assert people_pages(store) == ["Eric EM Murphy.md"]
 
 
 async def test_renaming_the_file_changes_the_name_in_the_properties(store):
@@ -452,8 +436,8 @@ async def test_a_name_another_page_has_waits_for_that_page_to_go(store):
     await pass_and_wait(store)
     assert record(store, twin).redirect == eric["id"]
     await reconcile_once(store)
-    assert people_pages(store) == ["Eric Murphy.md"]
-    assert record(store, eric).path == "People/Eric Murphy.md"
+    assert people_pages(store) == ["Eric EM Murphy.md"]
+    assert record(store, eric).path == "People/Eric EM Murphy.md"
 
 
 # Safety: none of this may act on a notes filesystem that is not all there.
@@ -586,13 +570,11 @@ async def test_an_address_two_kept_pages_list_goes_to_neither_when_its_page_is_d
     assert record(store, gone).retired_at and not record(store, gone).redirect
     assert record(store, first).emails == ["dana@one.test"]
     assert record(store, second).emails == ["dee@one.test"]
-    assert "shared@one.test is also on [[People/Dee Reyes]]" in page(store, first).read_text()
     # Taken off one page, it belongs to the other, and the deleted person folds in there.
     set_property(store, second, "email", ["dee@one.test"])
     await reconcile_once(store)
     assert record(store, gone).redirect == first["id"]
     assert record(store, first).emails == ["dana@one.test", "shared@one.test"]
-    assert "is also on" not in page(store, first).read_text()
 
 
 async def test_two_people_with_one_name_and_their_own_addresses_are_never_folded(store):
@@ -625,40 +607,11 @@ async def test_only_the_people_folder_missing_removes_nobody(store):
         assert (store.notes_root / (await store.get_note(note.id)).path).exists()
 
 
-@pytest.mark.parametrize("edited", ["before the copy", "old after the copy", "new after the copy"])
-async def test_typing_in_a_page_while_it_is_renamed_keeps_the_typing(store, monkeypatch, edited):
-    eric = await person(store, "Eric EM Murphy", "eric@one.test")
-    set_property(store, eric, "name", "Eric Murphy")
-    people = store.notes_root / "People"
-    step = {"before the copy": "intent"}.get(edited, "copy")
-    target = "Eric Murphy.md" if edited == "new after the copy" else "Eric EM Murphy.md"
-    done: list[str] = []
-
-    def typing(at):
-        if at == step and not done:
-            done.append(at)
-            path = people / target
-            path.write_text(path.read_text() + "Typed during the rename.\n")
-
-    monkeypatch.setattr(store.entities, "move_checkpoint", typing)
-    await witness(store)
-    await reconcile_once(store)
-    await reconcile_once(store)
-    await reconcile_once(store)
-    assert done and people_pages(store) == ["Eric Murphy.md"]
-    current = record(store, eric)
-    assert current.path == "People/Eric Murphy.md" and current.page_move is None
-    assert not current.problem
-    assert page(store, eric).read_text().endswith("Typed during the rename.\n")
-
-
 async def test_an_address_of_a_person_retired_through_the_api_is_not_taken_over(store):
     dana = await person(store, "Dana Reyes", "dana@one.test")
     sam = await person(store, "Sam Okoro", "sam@one.test")
     current = store.entities.load().entities[dana["id"]]
-    await store.entities.change(
-        dana["id"], EntityChange(version=current.version, action="retire")
-    )
+    await store.entities.change(dana["id"], EntityChange(version=current.version, action="retire"))
     set_property(store, sam, "email", ["sam@one.test", "dana@one.test"])
     await pass_and_wait(store)
     assert record(store, sam).emails == ["sam@one.test"]
@@ -672,12 +625,8 @@ async def test_a_page_deleted_then_restored_and_retired_through_the_api_stays_re
     await pass_and_wait(store)
     assert record(store, dana).retired_at
     current = record(store, dana)
-    await store.entities.change(
-        dana["id"], EntityChange(version=current.version, action="restore")
-    )
+    await store.entities.change(dana["id"], EntityChange(version=current.version, action="restore"))
     current = record(store, dana)
-    await store.entities.change(
-        dana["id"], EntityChange(version=current.version, action="retire")
-    )
+    await store.entities.change(dana["id"], EntityChange(version=current.version, action="retire"))
     await pass_and_wait(store)
     assert record(store, dana).retired_at
