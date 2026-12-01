@@ -289,6 +289,12 @@ async def extract(context: ContextService, job: EnrichmentJob) -> None:
                 ]
                 if len(prior) == 1:
                     entity = prior[0]
+            if entity is None and not addresses:
+                # A page its owner deleted stays deleted: the name alone never makes it again.
+                entity, removed = service.removed_namesake(ledger, item.kind, item.name)
+                if removed:
+                    refused.add(ref)
+                    continue
             if entity is None:
                 if (
                     any(digest(a) in ledger.suppressed for a in addresses)

@@ -15,7 +15,7 @@ from coppermind_store.reconciler import reconcile_once
 from coppermind import frontmatter as fm
 from coppermind.context_config import FeatureAssignment
 from coppermind.db.models import Artifact, Note, SearchDocument
-from coppermind.entities import EntityChange, EntityInput, EntityQuery
+from coppermind.entities import EntityChange, EntityInput
 from coppermind.store_protocol import (
     CreateArtifact,
     CreateNote,
@@ -318,7 +318,7 @@ async def test_a_new_person_page_is_plain(store):
         )
 
 
-async def test_a_company_gets_no_page_and_is_not_searched_as_one(store):
+async def test_a_company_gets_a_plain_page_and_is_found_by_search(store):
     await store.create_note(
         CreateNote(
             title="Customer meeting",
@@ -329,11 +329,13 @@ async def test_a_company_gets_no_page_and_is_not_searched_as_one(store):
     await store.entities.refresh()
     company = next(e for e in store.entities.load().entities.values() if e.kind == "company")
     assert company.name == "Xcel Energy"
-    assert not (store.notes_root / "Companies").exists()
-    assert not (store.notes_root / company.path).exists()
+    page = (store.notes_root / company.path).read_text()
+    fields, body = fm.parse(page)
+    assert fields == {"aliases": [], "name": "Xcel Energy", "domains": []}
+    assert body == f"# Xcel Energy\n\n## Scott's Notes\n\n{dossier_marker(company.id)}"
     assert not company.retired_at and company.problem is None
     async with store.session_factory() as session:
-        assert not await session.scalar(
+        assert await session.scalar(
             sa.select(SearchDocument.ref_id).where(SearchDocument.ref_id == company.id)
         )
 
@@ -398,74 +400,71 @@ async def make_company(store):
     return created["id"]
 
 
-async def test_a_company_page_coppermind_wrote_is_removed_and_the_company_stays(store):
+OLD_COMPANY_BLOCK = "\n## Coppermind's Notes\n\n### Facts\n\n- domain: acme.com <!-- fact:F2 -->\n"
+
+
+async def test_a_company_page_an_earlier_release_wrote_is_kept_and_tidied(store):
     company_id = await make_company(store)
+    head = "---\naliases: []\nname: Acme\ndomains: []\n---\n# Acme\n\n## Scott's Notes\n\n"
+    path = await pretend_it_was_written_by_an_earlier_release(
+        store, company_id, head + dossier_marker(company_id) + OLD_COMPANY_BLOCK, OLD_COMPANY_BLOCK
+    )
+    ledger = store.entities.load()
+    ledger.entities[company_id].projection_fields = {"name": "Acme", "aliases": [], "domains": []}
+    store.entities.save(ledger)
+
+    await store.entities.refresh()
+
+    # The page stays, as the company's page, without the old generated section.
+    assert path.read_text() == head + dossier_marker(company_id)
+    entity = store.entities.load().entities[company_id]
+    assert entity.retired_at is None and entity.problem is None
+    await store.entities.refresh()
+    assert path.read_text() == head + dossier_marker(company_id)
+
+
+async def test_a_company_page_the_owner_wrote_in_keeps_every_word_of_theirs(store):
+    company_id = await make_company(store)
+    head = (
+        "---\naliases: []\nname: Acme\ndomains: []\n---\n# Acme\n\n"
+        "## Scott's Notes\n\nOur biggest account. Renewal is in March.\n\n"
+    )
+    tail = "Typed below the old facts.\n"
     path = await pretend_it_was_written_by_an_earlier_release(
         store,
         company_id,
-        "---\naliases: []\nname: Acme\ndomains:\n  - acme.com\n---\n# Acme\n\n## Scott's Notes\n\n"
-        + dossier_marker(company_id)
-        + "\n## Coppermind's Notes\n\n### Facts\n\n- domain: acme.com <!-- fact:F2 -->\n",
-        block="\n## Coppermind's Notes\n\n### Facts\n\n- domain: acme.com <!-- fact:F2 -->\n",
+        head + dossier_marker(company_id) + OLD_COMPANY_BLOCK + tail,
+        OLD_COMPANY_BLOCK,
     )
     ledger = store.entities.load()
-    ledger.entities[company_id].projection_fields = {
-        "name": "Acme",
-        "aliases": [],
-        "domains": ["acme.com"],
-    }
+    ledger.entities[company_id].projection_fields = {"name": "Acme", "aliases": [], "domains": []}
+    store.entities.save(ledger)
+
+    await store.entities.refresh()
+    assert path.read_text() == head + dossier_marker(company_id) + tail
+    assert store.entities.load().entities[company_id].personal
+
+
+async def test_a_company_page_released_by_the_last_release_is_the_companys_page_again(store):
+    """v0.9.4 stopped tending a company page its owner had written in, and left it in place."""
+    company_id = await make_company(store)
+    text = (
+        "---\naliases: []\nname: Acme\n---\n# Acme\n\n## Scott's Notes\n\nA line of mine.\n"
+        + dossier_marker(company_id)
+        + "Typed at the end.\n"
+    )
+    path = await pretend_it_was_written_by_an_earlier_release(store, company_id, text, None)
+    ledger = store.entities.load()
+    ledger.entities[company_id].projection_fields = None
     store.entities.save(ledger)
 
     await store.entities.refresh()
 
-    assert not path.exists()
-    entity = store.entities.load().entities[company_id]
-    assert entity.retired_at is None and entity.generated is None
-    # Gone from the vault, not from Coppermind: the company is still an account to match.
-    assert (await store.entities.list(EntityQuery(kind="company")))["items"]
-    await store.entities.refresh()
-    assert not path.exists()
-
-
-async def test_a_company_page_the_owner_wrote_in_is_left_exactly_as_it_is(store):
-    company_id = await make_company(store)
-    block = "\n## Coppermind's Notes\n\n### Facts\n\n- domain: acme.com <!-- fact:F2 -->\n"
-    text = (
-        "---\naliases: []\nname: Acme\ndomains:\n  - acme.com\n---\n# Acme\n\n"
-        "## Scott's Notes\n\nOur biggest account. Renewal is in March.\n\n"
-        + dossier_marker(company_id)
-        + block
-    )
-    path = await pretend_it_was_written_by_an_earlier_release(store, company_id, text, block)
-    ledger = store.entities.load()
-    ledger.entities[company_id].projection_fields = {
-        "name": "Acme",
-        "aliases": [],
-        "domains": ["acme.com"],
-    }
-    store.entities.save(ledger)
-
-    await store.entities.refresh()
-    assert path.read_text() == text
-
-    # Coppermind no longer tends it, so deleting it later does not retire the company.
-    path.unlink()
-    await store.entities.refresh()
-    assert store.entities.load().entities[company_id].retired_at is None
-
-
-async def test_a_company_page_the_owner_edited_a_fact_in_is_left_alone(store):
-    company_id = await make_company(store)
-    block = "\n## Coppermind's Notes\n\n### Facts\n\n- domain: acme.com <!-- fact:F2 -->\n"
-    edited = block.replace("acme.com", "acme.io")
-    text = (
-        "---\naliases: []\nname: Acme\n---\n# Acme\n\n## Scott's Notes\n\n"
-        + dossier_marker(company_id)
-        + edited
-    )
-    path = await pretend_it_was_written_by_an_earlier_release(store, company_id, text, block)
-    await store.entities.refresh()
-    assert path.read_text() == text
+    written = path.read_text()
+    assert fm.parse(written)[0] == {"aliases": [], "name": "Acme", "domains": []}
+    assert fm.parse(written)[1] == fm.parse(text)[1]
+    assert [p.name for p in path.parent.iterdir()] == ["Acme.md"]
+    assert store.entities.load().entities[company_id].generated == ""
 
 
 # --- the sync test note --------------------------------------------------------------------
@@ -510,7 +509,6 @@ async def test_an_old_company_link_on_a_persons_page_becomes_the_companys_name(s
     await store.entities.refresh()
 
     assert fm.parse(page.read_text())[0]["company"] == ["Acme"]
-    assert not (store.notes_root / "Companies").exists()
 
 
 # --- what the owner wrote is never replaced -------------------------------------------------
@@ -589,42 +587,46 @@ OWNER_ADDED = [
     pytest.param("email:\n  - sales@acme.com\n", id="email"),
     pytest.param("company:\n  - Parent Co\n", id="company"),
     pytest.param("nickname: Big A\n", id="own-property"),
-    pytest.param("domains:\n  - acme.com\n", id="domains-changed"),
 ]
 
 
 @pytest.mark.parametrize("added", OWNER_ADDED)
-async def test_a_company_page_with_a_property_the_owner_added_is_never_removed(store, added):
-    """`email` and `company` are generated names, and are still the owner's when they added them."""
+async def test_a_property_the_owner_added_to_a_company_page_stays(store, added):
     company_id = await make_company(store)
-    block = "\n## Coppermind's Notes\n\n### Facts\n\n- domain: acme.com <!-- fact:F2 -->\n"
-    projected = {"name": "Acme", "aliases": []}
-    if added.startswith("domains"):
-        projected = {**projected, "domains": ["acme.io"]}  # the page now says something else
-    front = "name: Acme\naliases: []\n" + added
-    text = f"---\n{front}---\n# Acme\n\n## Scott's Notes\n\n" + dossier_marker(company_id) + block
-    path = await pretend_it_was_written_by_an_earlier_release(store, company_id, text, block)
+    front = "name: Acme\naliases: []\ndomains: []\n" + added
+    head = f"---\n{front}---\n# Acme\n\n## Scott's Notes\n\nA line of mine.\n"
+    path = await pretend_it_was_written_by_an_earlier_release(
+        store, company_id, head + dossier_marker(company_id) + OLD_COMPANY_BLOCK, OLD_COMPANY_BLOCK
+    )
     ledger = store.entities.load()
-    ledger.entities[company_id].projection_fields = projected
+    ledger.entities[company_id].projection_fields = {"name": "Acme", "aliases": [], "domains": []}
     store.entities.save(ledger)
 
     await store.entities.refresh()
 
-    assert path.read_text() == text
+    assert path.read_text() == head + dossier_marker(company_id)
     assert store.entities.load().entities[company_id].retired_at is None
 
 
-async def test_a_company_page_with_a_line_the_owner_added_is_never_removed(store):
+async def test_a_domain_the_owner_typed_on_a_company_page_is_the_companys(store):
     company_id = await make_company(store)
-    block = "\n## Coppermind's Notes\n\n### Facts\n\n- domain: acme.com <!-- fact:F2 -->\n"
-    text = (
-        "---\nname: Acme\naliases: []\n---\n# Acme\n\n## Scott's Notes\n\nA line of mine.\n"
-        + dossier_marker(company_id)
-        + block
+    head = "---\nname: Acme\naliases: []\ndomains:\n  - acme.com\n---\n# Acme\n\n"
+    path = await pretend_it_was_written_by_an_earlier_release(
+        store, company_id, head + dossier_marker(company_id), ""
     )
-    path = await pretend_it_was_written_by_an_earlier_release(store, company_id, text, block)
+    ledger = store.entities.load()
+    ledger.entities[company_id].projection_fields = {
+        "name": "Acme",
+        "aliases": [],
+        "domains": ["acme.io"],
+    }
+    store.entities.save(ledger)
+
     await store.entities.refresh()
-    assert path.read_text() == text
+
+    assert fm.parse(path.read_text())[0]["domains"] == ["acme.com"]
+    entity = store.entities.load().entities[company_id]
+    assert [f.value for f in entity.facts if f.predicate == "domain"] == ["acme.com"]
 
 
 # --- one meeting property per note --------------------------------------------------------

@@ -57,6 +57,12 @@ class Fact(BaseModel):
     created_at: datetime
 
 
+class Held(BaseModel):
+    """An address a page lists that its person was not given, because another page has it."""
+
+    since: datetime
+
+
 class Entity(EntityInput):
     id: str
     path: str
@@ -72,6 +78,13 @@ class Entity(EntityInput):
     page_move: dict | None = None
     personal: bool = False
     problem: str | None = None
+    # When a complete pass first found the page gone. The subject goes once that has stood.
+    absent_since: datetime | None = None
+    # Retired because its owner deleted the page, so the page coming back brings it back.
+    page_deleted: bool = False
+    held: dict[str, Held] = Field(default_factory=dict)
+    # Domains its owner typed on a company's page that no complete pass has acted on yet.
+    typed_domains: list[str] = Field(default_factory=list)
 
 
 class EntityQuery(BaseModel):

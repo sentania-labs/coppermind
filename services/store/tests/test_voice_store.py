@@ -336,3 +336,25 @@ def test_older_merged_rows_are_attributed_to_their_one_recording():
     assert not store.rejected("dest", "Speaker 1", "alice", "src-b")
     store.split_assignment("unknown:1", "dest", "Speaker 1", "src-a")
     assert store._load()["unknowns"]["unknown:1"]["signatures"] == []
+
+
+def test_merging_a_person_whose_voice_is_never_saved_keeps_the_other_unsaved():
+    store = VoiceStore(Context())
+    signature = {"model": "m", "version": "v", "vector": [1, 0]}
+    store.confirm("dana-b", "note1", "today", 30, [signature])
+    store.set_never("dana-a", True)
+    store.merge_person("dana-a", "dana-b")
+    assert store.never_saved() == {"dana-b"}
+    assert store.summary("dana-b")["signatures"] == []
+    store.confirm("dana-b", "note2", "today", 30, [signature])
+    assert store.summary("dana-b")["signatures"] == []
+
+
+def test_merging_two_people_moves_the_voice_to_the_one_kept():
+    store = VoiceStore(Context())
+    signature = {"model": "m", "version": "v", "vector": [1, 0]}
+    store.confirm("dana-a", "note1", "today", 30, [signature])
+    store.merge_person("dana-a", "dana-b")
+    assert store.never_saved() == set()
+    assert len(store.summary("dana-b")["signatures"]) == 1
+    assert store.summary("dana-a")["signatures"] == []
