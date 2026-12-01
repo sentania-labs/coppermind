@@ -1473,12 +1473,17 @@ class ContextService:
         def near(event: dict[str, Any]) -> tuple[int, float]:
             if event["event_id"] in linked:
                 return 0, 0.0
-            if moment is None:
-                return 1, 0.0
+            # An event whose time cannot be compared (all day, or with no zone) is the
+            # furthest, so it is cut before any meeting with a time.
             try:
-                return 1, abs((datetime.fromisoformat(event["start"]) - moment).total_seconds())
+                start = datetime.fromisoformat(event["start"])
             except (KeyError, TypeError, ValueError):
+                return 1, float("inf")
+            if start.tzinfo is None:
+                return 1, float("inf")
+            if moment is None or moment.tzinfo is None:
                 return 1, 0.0
+            return 1, abs((start - moment).total_seconds())
 
         state = {"budget": budget, "speaker": speaker_budget}
 

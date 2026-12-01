@@ -336,3 +336,29 @@ async def test_a_reviewed_note_too_long_for_the_people_job_says_only_what_was_cu
     assert "people and companies" in plain and "2,000" in plain
     assert "everything else left out" not in plain and "meetings" not in jobs[0].error
     assert "transcript excerpts were cut" in jobs[0].error
+
+
+async def test_an_all_day_event_is_cut_before_a_meeting_with_a_time(store):
+    many = meetings(150)
+    many[0] = {**many[0], "start": "2026-10-14", "end": "2026-10-15", "title": "Out of office"}
+    allday = many[0]["event_id"]
+
+    async def around(note, descriptions=False):
+        return many
+
+    context, seen, job = await a_job(
+        store,
+        "Casey attended.",
+        prepare=lambda context: setattr(context, "recording_calendar_candidates", around),
+    )
+    await context.run_job(job)
+    assert job.state == "suggested", (job.error, job.error_rule)
+    assert allday not in [event["event_id"] for event in seen[0]["events"]]
+
+
+async def test_a_size_failure_from_before_there_was_a_plain_sentence_shows_nothing_empty(store):
+    context, seen, job = await a_job(store, "Casey attended.")
+    job.state, job.attempts, job.attempt_limit = "failed", 2, 2
+    job.set_error("too long", "summary-input-limit")
+    assert job.plain == ""
+    assert context.review_notes.fill_in(job) is None
