@@ -340,7 +340,7 @@ def properties(
             matched = owners.get(address.rpartition("@")[2].lower(), set())
             if len(matched) == 1:
                 linked |= matched
-        # The company's name, as plain text: a company has no page to link to.
+        # The company's name, as plain text and never a link, so renaming its page breaks nothing.
         result["company"] = sorted(ledger.entities[identity].name for identity in linked)
     return result
 
@@ -1686,8 +1686,7 @@ class EntityService:
         dropped first, across all pages, so an address moved from one page to another in one
         sitting simply moves. Then what was added is taken in. An address or name that
         belongs to someone whose page is deleted folds them into this page. An address
-        another page still lists is left with both, and said once on this page if it stays
-        that way.
+        another page still lists is left with both, and nothing is written on either page.
         """
         live = [
             e
