@@ -47,7 +47,9 @@ Fix a person or a company where you read about them, in Obsidian. There is no sc
   way the old name is kept as an alias so older notes still find them.
 - **Add how they are recognised.** Add an address to `email` or a name to `aliases` (for a
   company, a domain to `domains`). From then on a note that names that address or name lands on
-  this page. Take one off and it stops.
+  this page. Take one off and it stops. Delete the whole property, or leave it empty, and
+  everything it listed stops: the property stays off the page, and the page then says nothing
+  either way about what the person or company is given later some other way.
 - **Merge duplicates.** Keep one page, put the other pages' addresses or names on it, and delete
   the other pages, in either order. Leave the addresses on the pages you delete: taking one off
   a page says it was never theirs. The deleted ones fold into the page you kept: what was

@@ -287,3 +287,43 @@ async def test_an_older_page_with_a_marker_that_has_no_id_is_not_given_a_second_
     assert text.count("coppermind:dossier") == 1 and dossier_marker(made["id"]) in text
     assert "Mine.\n" in text and text.endswith("Typed below.\n")
     assert not record(store, made).problem
+
+
+async def test_the_domains_property_deleted_from_a_companys_page_clears_its_domains(store):
+    await account_note(store, "First", "Norvale", "kim.adeyemi@norvale.test")
+    await reconcile_once(store)
+    made = companies(store)[0]
+    assert properties(store, {"id": made.id})["domains"] == ["norvale.test"]
+    path = store.notes_root / made.path
+    path.write_text(fm.patch(path.read_text(), {}, unset=["domains"]))
+    typed = path.read_text()
+    await reconcile_once(store)
+    await reconcile_once(store)
+    held = [
+        f.state for f in store.entities.load().entities[made.id].facts if f.predicate == "domain"
+    ]
+    assert held == ["withdrawn"]
+    assert path.read_text() == typed
+
+
+async def test_a_domain_typed_after_the_other_company_was_deleted_still_folds_it_in(store):
+    """And what the owner meant survives a refresh that is not a reconciliation pass."""
+    await account_note(store, "One", "Norvale")
+    await account_note(store, "Two", "Nor-Vale", "kim.adeyemi@norvale.test")
+    await reconcile_once(store)
+    keep = next(e for e in companies(store) if e.name == "Norvale")
+    extra = next(e for e in companies(store) if e.name == "Nor-Vale")
+    assert properties(store, {"id": keep.id})["domains"] == []
+    (store.notes_root / extra.path).unlink()
+    await pass_and_wait(store)
+    gone = store.entities.load().entities[extra.id]
+    assert gone.retired_at and not gone.redirect
+    set_property(store, {"id": keep.id}, "domains", ["norvale.test"])
+    # An index rebuild or an API change reads the page before the next complete pass does.
+    await store.entities.refresh()
+    await store.entities.refresh()
+    assert not store.entities.load().entities[extra.id].redirect
+    await reconcile_once(store)
+    assert store.entities.load().entities[extra.id].redirect == keep.id
+    assert "Nor-Vale" in store.entities.load().entities[keep.id].aliases
+    assert store.entities.load().entities[keep.id].typed_domains == []

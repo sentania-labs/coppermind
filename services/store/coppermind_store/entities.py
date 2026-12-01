@@ -258,6 +258,7 @@ def public(entity: Entity) -> dict[str, Any]:
             "absent_since",
             "page_deleted",
             "held",
+            "typed_domains",
         },
     )
 
@@ -390,6 +391,15 @@ def listed(fields: dict[str, Any], key: str) -> builtins.list[str] | None:
     if not isinstance(value, list):
         return None
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def cleared(fields: dict[str, Any], key: str, shown: object) -> bool:
+    """Whether its owner removed a list property Coppermind had written, or emptied it.
+
+    Deleting the property, or leaving it with no value, says the same as an empty list: none
+    of what it listed recognises this subject any more.
+    """
+    return isinstance(shown, list) and fields.get(key) is None
 
 
 def members(key: str, value: object) -> set[str]:
@@ -554,8 +564,6 @@ class EntityService:
         self._taken: set[str] = set()
         # What each page's owner typed inside the part Coppermind keeps, to hand back to them.
         self._strays: dict[str, str] = {}
-        # Domains typed onto a company's page on this pass.
-        self._typed: dict[str, set[str]] = {}
 
     def load(self) -> EntityLedger:
         try:
@@ -707,6 +715,8 @@ class EntityService:
             rename(entity, name)
             self.receipt(ledger, entity, "page name")
         domains = fields.get("domains")
+        if entity.kind == "company" and cleared(fields, "domains", prior.get("domains")):
+            domains = []
         if (
             entity.kind == "company"
             and isinstance(domains, list)
@@ -723,7 +733,10 @@ class EntityService:
             added = sorted(wanted - held - shown)
             for value in added:
                 self.correction(entity, "domain", value, raw)
-            self._typed[entity.id] = set(added)
+            # What a typed domain means for a deleted company that had it is decided on a
+            # complete pass, so it is remembered until one comes: an index rebuild or an API
+            # change reads this page too, and must not use the edit up.
+            entity.typed_domains = sorted({*entity.typed_domains, *added})
             removed = [
                 fact
                 for fact in entity.facts
@@ -736,6 +749,10 @@ class EntityService:
                 fact.state, fact.withdrawn_for = "withdrawn", None
             if added or removed:
                 self.receipt(ledger, entity, "page domains")
+            if "domains" not in fields or fields["domains"] is None:
+                # Nothing is listed there now, so nothing is taken off it a second time.
+                entity.projection_fields = {**prior, "domains": []}
+                prior = entity.projection_fields
         if entity.pending is not None and (
             block == entity.pending or (entity.pending and block.startswith(entity.pending))
         ):
@@ -1698,8 +1715,12 @@ class EntityService:
         for entity in live:
             prior = entity.projection_fields or {}
             fields = pages[entity.id]
+            emptied = []
             shown = prior.get("aliases")
             page = listed(fields, "aliases")
+            if cleared(fields, "aliases", shown):
+                page = []
+                emptied.append("aliases")
             if page is not None and isinstance(shown, list):
                 dropped = (set(shown) & set(entity.aliases)) - set(page)
                 if dropped:
@@ -1707,12 +1728,19 @@ class EntityService:
                     changed.add(entity.id)
             shown = prior.get("email")
             page = listed(fields, "email")
+            if entity.kind == "person" and cleared(fields, "email", shown):
+                page = []
+                emptied.append("email")
             if entity.kind == "person" and page is not None and isinstance(shown, list):
                 stated = members("email", page)
                 dropped = (set(shown) & set(entity.emails)) - stated
                 if dropped:
                     entity.emails = [a for a in entity.emails if a not in dropped]
                     changed.add(entity.id)
+            if emptied:
+                # A property its owner deleted lists nothing now, so nothing is taken off
+                # it a second time if the subject is given that value again some other way.
+                entity.projection_fields = {**prior, **dict.fromkeys(emptied, [])}
         # Which pages list each address, and which carry each name: something two pages say
         # is never settled in favour of either.
         listing: dict[str, set[str]] = {}
@@ -1788,10 +1816,9 @@ class EntityService:
             }
             sharing = domain_owners(ledger)
             typed_domains = {
-                domain
-                for domain in self._typed.get(entity.id, set())
-                if sharing.get(domain) == {entity.id}
+                domain for domain in entity.typed_domains if sharing.get(domain) == {entity.id}
             }
+            entity.typed_domains = []
             for other in list(ledger.entities.values()):
                 if (
                     other.id == entity.id
@@ -1960,7 +1987,7 @@ class EntityService:
 
     async def refresh_locked(self, ledger: EntityLedger, watch: Watch | None = None) -> None:
         before = ledger.model_dump_json()
-        self._taken, self._strays, self._typed = set(), {}, {}
+        self._taken, self._strays = set(), {}
         self.adopt_company_pages(ledger)
         self.mark_deleted_pages(ledger)
         for entity in ledger.entities.values():

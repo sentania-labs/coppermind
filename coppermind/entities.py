@@ -83,6 +83,8 @@ class Entity(EntityInput):
     # Retired because its owner deleted the page, so the page coming back brings it back.
     page_deleted: bool = False
     held: dict[str, Held] = Field(default_factory=dict)
+    # Domains its owner typed on a company's page that no complete pass has acted on yet.
+    typed_domains: list[str] = Field(default_factory=list)
 
 
 class EntityQuery(BaseModel):

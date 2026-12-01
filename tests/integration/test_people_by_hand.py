@@ -10,6 +10,7 @@ from coppermind_store.entities import dossier_marker
 from coppermind_store.reconciler import reconcile_once
 from coppermind_store.voice_store import VoiceStore
 
+from coppermind import frontmatter as fm
 from coppermind.entities import EntityChange, EntityInput
 from coppermind.store_protocol import CreateNote
 from tests.integration.by_hand import (
@@ -630,3 +631,35 @@ async def test_a_page_deleted_then_restored_and_retired_through_the_api_stays_re
     await store.entities.change(dana["id"], EntityChange(version=current.version, action="retire"))
     await pass_and_wait(store)
     assert record(store, dana).retired_at
+
+
+@pytest.mark.parametrize("how", ["deleted", "left empty"])
+async def test_a_property_deleted_from_a_page_stops_recognising_that_person(store, how):
+    dana = await store.entities.create(
+        EntityInput(
+            kind="person", name="Dana Reyes", emails=["dana@one.test"], aliases=["Dee Reyes"]
+        )
+    )
+    path = page(store, dana)
+    if how == "deleted":
+        path.write_text(fm.patch(path.read_text(), {}, unset=["email", "aliases"]))
+    else:
+        path.write_text(fm.patch(path.read_text(), {"email": None, "aliases": None}))
+    typed = path.read_text()
+    await pass_and_wait(store)
+    assert record(store, dana).emails == [] and record(store, dana).aliases == []
+    assert path.read_text() == typed
+    # A later note with that address is about somebody else now.
+    note = await meeting(store, "Later", "dana@one.test")
+    await reconcile_once(store)
+    assert landed_on(store, note) == ["Dana"]
+    assert record(store, dana).emails == []
+    # Given an address again some other way, they keep it: the page lists nothing to take off.
+    current = await store.entities.get(dana["id"])
+    await store.entities.change(
+        dana["id"],
+        EntityChange(version=current["version"], action="aliases", emails=["dana@new.test"]),
+    )
+    await reconcile_once(store)
+    await reconcile_once(store)
+    assert record(store, dana).emails == ["dana@new.test"]
