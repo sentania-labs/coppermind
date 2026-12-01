@@ -927,6 +927,7 @@ class AdminService:
             "suggestions-pause": features.suggestions_pause,
             "suggestions-wait": features.suggestions_wait,
             "suggestions-response-limit": features.suggestions_response_limit,
+            "suggestions-input-limit": features.suggestions_input_limit,
             "suggestions-descr": features.suggestions_descr,
             "suggestions-older": features.suggestions_older,
             "writeup-settings": plain(features.writeup_settings),

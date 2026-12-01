@@ -336,3 +336,31 @@ def test_a_boundary_record_missing_a_time_is_dropped_and_the_note_is_kept():
     prose, ranges = boundaries(document, 10)
     assert "Ship Friday." in validate(prose, TITLE, VOICES)
     assert ranges == [row()]
+
+
+def test_a_very_long_glossary_or_tag_list_gives_way_before_the_recording_does():
+    from coppermind_store import recording_writeup as writeup
+
+    evidence = {
+        "known_tags": [f"tag-{n}" for n in range(300)],
+        "known_accounts": [f"Account {n}" for n in range(300)],
+        "glossary": "term " * 4000,
+        "transcript": "",
+    }
+    lean = writeup.lean(evidence, 6000)
+    room = 6000 - writeup.size_of({**lean, "transcript": ""}) - writeup.SLACK_CHARS
+    assert room >= writeup.MIN_TRANSCRIPT
+    assert len(lean["known_tags"]) < 300 and len(lean["glossary"]) < len(evidence["glossary"])
+    assert len(evidence["known_tags"]) == 300  # what was passed in is left as it was
+
+
+def test_what_goes_beside_a_recording_is_left_alone_when_there_is_room():
+    from coppermind_store import recording_writeup as writeup
+
+    evidence = {
+        "known_tags": ["a", "b"],
+        "known_accounts": ["c"],
+        "glossary": "x",
+        "transcript": "",
+    }
+    assert writeup.lean(evidence, 200000) == evidence

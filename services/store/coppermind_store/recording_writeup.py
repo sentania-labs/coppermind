@@ -644,6 +644,26 @@ async def ask_text(
     return text
 
 
+# The least of the transcript worth a request of its own.
+MIN_TRANSCRIPT = 500
+
+
+def lean(evidence: dict[str, Any], limit: int) -> dict[str, Any]:
+    """Cut what is sent beside the transcript, the longest lists first, until it leaves room
+    for some of it. Only a very long glossary or list of tags and accounts is cut."""
+    evidence = dict(evidence)
+
+    def room() -> int:
+        return limit - size_of({**evidence, "transcript": ""}) - SLACK_CHARS
+
+    for key in ("known_tags", "known_accounts"):
+        while room() < MIN_TRANSCRIPT and evidence.get(key):
+            evidence[key] = evidence[key][: len(evidence[key]) // 2]
+    while room() < MIN_TRANSCRIPT and len(evidence.get("glossary", "")) > 200:
+        evidence["glossary"] = evidence["glossary"][: len(evidence["glossary"]) // 2]
+    return evidence
+
+
 async def condense(
     context: Any,
     limits: FeatureAssignment,
@@ -658,6 +678,7 @@ async def condense(
     limit = limits.summary_max_input_chars
     if size_of({**evidence, "transcript": text}) <= limit:
         return {**evidence, "transcript": text}
+    evidence = lean(evidence, limit)
     budget = limit - size_of({**evidence, "transcript": ""}) - SLACK_CHARS
     if budget < 500:
         raise WriteupError("writeup-input-limit")

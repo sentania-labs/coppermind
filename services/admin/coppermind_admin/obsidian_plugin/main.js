@@ -305,6 +305,8 @@ class ReviewView extends ItemView {
     this.voicesField(card, note);
     const summary = rules.summaryLine(note);
     if (summary) card.createEl('p', {text: summary.text, attr: summary.detail ? {title: summary.detail} : undefined, cls: summary.problem ? 'coppermind-notice coppermind-problem' : 'coppermind-hint'});
+    // Why the note was not filled in as usual, or that only part of a long note was read, in the server's words.
+    if (note.fill_in) card.createEl('p', {text: note.fill_in.text, cls: note.fill_in.problem ? 'coppermind-notice coppermind-problem' : 'coppermind-hint'});
     const message = mine.message;
     const line = card.createEl('p', {text: message || '', cls: message ? (mine.problem ? 'coppermind-notice coppermind-problem' : 'coppermind-notice') : ''});
     this.actions(card, note, props, summary, line);

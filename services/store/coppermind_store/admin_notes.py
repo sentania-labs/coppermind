@@ -403,19 +403,30 @@ class AdminNotes:
             )
         )
         for job in sorted(self.store.context.jobs(), key=lambda item: item.created_at):
-            if job.note_id != row.id or job.purpose == "dossier":
+            if job.note_id != row.id:
+                continue
+            if job.purpose == "dossier":
+                if job.state == "failed" and job.ended == "failed" and job.plain:
+                    # Nothing from this note reached the pages about its people and companies.
+                    line = (
+                        job.created_at,
+                        "The people and companies in this note could not be added to their pages.",
+                    )
+                    events.append(line)
+                    extras[line] = {"plain": job.plain}
                 continue
             filled = [d for d in job.decisions if d.get("action") in {"approved", "applied"}]
             if job.succeeded_at:
-                events.append(
-                    (
-                        job.succeeded_at,
-                        f"Suggestions filled in {len(filled)} blank"
-                        f"{'' if len(filled) == 1 else 's'}."
-                        if filled
-                        else "Suggestions were written.",
-                    )
+                line = (
+                    job.succeeded_at,
+                    f"Suggestions filled in {len(filled)} blank{'' if len(filled) == 1 else 's'}."
+                    if filled
+                    else "Suggestions were written.",
                 )
+                events.append(line)
+                if job.trimmed:
+                    # A long note is read in part; the owner is told which part and what to do.
+                    extras[line] = {"plain": job.trimmed}
             elif job.state == "failed" and job.error:
                 # The job's own wording names an internal rule and a remedy that is not on the
                 # page, so it stays behind Details for support.

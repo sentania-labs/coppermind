@@ -1470,6 +1470,8 @@
    "at": "2026-11-12T17:54:31.517560+00:00",
    "title": "Depot walkthrough"
   },
+  "max_input_chars": 60000,
+  "summary_max_input_chars": 200000,
   "max_output_tokens": 2048,
   "model": "llama-3.1-8b",
   "older": [

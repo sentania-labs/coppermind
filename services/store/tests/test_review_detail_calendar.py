@@ -64,6 +64,7 @@ def _context(
         state="succeeded",
         error="",
         plain="",
+        trimmed="",
         notice="",
         evidence={},
     )

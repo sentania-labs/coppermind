@@ -198,11 +198,24 @@ are excerpted: at most 12,000 characters are chosen around known attendees,
 accounts and dossier names, and the job records how many characters were
 omitted. Dossier selection is bounded and includes
 only direct relationship targets, never the whole corpus. The maximum input
-defaults to 60,000 characters and can be raised to 200,000; existing configured
-limits stay in force. Other input that is still oversized fails before
-transmission; the job states the
-actual size against the limit and links to Maximum note and transcript
-characters under Processing limits. The model has
+defaults to 60,000 characters and can be raised to 200,000 with Most the model
+reads for a note on the Suggestions page in Admin; existing configured limits stay in
+force. A note is never refused for its size. When the request is over the limit it is cut
+in a fixed order, the parts the model can most do without first: meetings far from the
+note's time (the five nearest, and any tied to the note, are kept), pages about people the
+note does not name, what the tags mean, the recording's excerpts, then what is left of
+those, and the note's own text last, as its start, its headings and the paragraphs that
+carry names, dates and decisions. The request says what was left out, the job records how
+large each part was (numbers only, never text) and the log line says the same. The owner
+reads what was left out, and what to raise, on the note's card in Review and in its
+history. Only when the properties of the note and the fields to fill are themselves larger
+than the limit is the job refused; it is then not tried again, says so in the same
+places, and is tried again by itself when the limit is raised. A job refused for size by
+an earlier release is tried again by itself after the upgrade. A recording over
+Most the model reads for a whole recording is not summarized (part of a transcript is
+never summarized as if it were the whole meeting); the rest of the note is still filled
+in and the owner is told. Reviewed notes read for people and companies are cut the same way.
+The model has
 no tools, URL fetches, or write access. It returns structured suggestions;
 Coppermind checks supplied identities, exact evidence quotes, and schema rules.
 Ambiguous matches can remain unresolved. Calendar invitees cannot become

@@ -225,6 +225,8 @@ class ReviewNotes:
         if row.reviewed and (problem := self.filing_problem(row.id)):
             item["filing"] = {"problem": problem}
         item["writeup"] = self.writeup_step(row.id, job, enrichment)
+        if not row.reviewed and (said := self.fill_in(enrichment)):
+            item["fill_in"] = said
         if job is not None and not row.reviewed:
             try:
                 note = await self.context.store.get_note(row.id)
@@ -240,6 +242,18 @@ class ReviewNotes:
                         self.context, note, self.meeting_key(note.frontmatter), jobs, people
                     )
         return item
+
+    @staticmethod
+    def fill_in(job: Any) -> dict[str, Any] | None:
+        """What the owner is told about filling the note in, when it did not go as usual: the
+        reason it could not be done, or that only part of a long note was read."""
+        if job is None:
+            return None
+        if job.state == "failed" and job.ended == "failed" and job.plain:
+            return {"text": job.plain, "problem": True}
+        if job.state in {"suggested", "applying", "applied"} and job.trimmed:
+            return {"text": job.trimmed, "problem": False}
+        return None
 
     def edited(self, note: Any, job: Any) -> bool:
         """Whether the owner has changed the body Coppermind wrote."""

@@ -51,6 +51,7 @@ from coppermind_store import (
     answer_shape,
     calendar_lookup,
     filled_in,
+    input_fit,
     meeting_match,
     meeting_summary,
     speaker_names,
@@ -63,6 +64,7 @@ from coppermind_store.dossier_context import (
     relevant,
 )
 from coppermind_store.enrichment_models import EnrichmentJob, Suggestion, Suggestions
+from coppermind_store.input_fit import size_of
 from coppermind_store.model_provider import InputLimitError, ModelProvider, ProviderError
 from coppermind_store.transcript_search import passages, search_terms
 
@@ -83,8 +85,20 @@ def _size_error(size: int, limit: int, *, at_least: bool = False) -> str:
     return (
         f"The input for the model (note, transcripts and calendar context) is "
         f"{'at least ' if at_least else ''}{size:,} "
-        f"characters; the limit is {limit:,}. "
-        "Nothing was sent. Shorten the note or raise Maximum note and transcript characters."
+        f"characters; the limit is {limit:,}. Nothing was sent, even after the note, the "
+        "meetings, the people pages, the tags and the recording were cut. Raise Most the "
+        "model reads for a note on the Suggestions page in Admin."
+    )
+
+
+def _size_plain(size: int, limit: int) -> str:
+    """The same failure for the owner, who can do something about it."""
+    return (
+        f"Even with everything else left out, the model could not be given this note: it "
+        f"comes to {size:,} characters and the model is set to read {limit:,} at once. The "
+        "note is as you left it and you can review it yourself. Or raise Most the model reads "
+        "for a note on the Suggestions page in Admin to what your model takes, and Coppermind "
+        "will try this note again by itself."
     )
 
 
@@ -1410,19 +1424,106 @@ class ContextService:
         result["speaker_review"] = await speaker_names.evidence(
             self, note, candidates, speaker_budget, keep
         )
-        while (budget or speaker_budget) and len(
-            json.dumps(result, ensure_ascii=False)
-        ) > assignment.max_input_chars:
-            budget //= 2
-            speaker_budget //= 2
-            result["transcripts"], result["transcript_omitted_characters"] = passages(
-                transcripts, terms, budget
+        limit = assignment.max_input_chars
+        job.input_parts = input_fit.parts_of(result)
+        if size_of(result) > limit:
+            await self.fit_evidence(
+                job, result, note, transcripts, terms, budget, speaker_budget, keep
             )
-            if result["speaker_review"] and not result["speaker_review"].get("omitted"):
-                result["speaker_review"] = await speaker_names.evidence(
-                    self, note, candidates, speaker_budget, keep
-                )
         return result
+
+    async def fit_evidence(
+        self,
+        job: EnrichmentJob,
+        result: dict[str, Any],
+        note: Any,
+        transcripts: list[str],
+        terms: set[str],
+        budget: int,
+        speaker_budget: int,
+        keep: set[str],
+    ) -> None:
+        """Cut the request to the limit, the parts the model could most do without first.
+
+        The order is: meetings far from the note, pages about people it does not name, what
+        the tags mean, the recording's excerpts, then what is left of those, and the note's
+        own text last, as its most useful parts. A note is never refused for being long.
+        """
+        limit = self.config().assignments["enrichment"].max_input_chars
+        text = note.body + "\n" + json.dumps(note.frontmatter, default=str)
+        full = note.body
+        moment = self.note_moment(note)
+        linked = self.linked_events(note)
+
+        def near(event: dict[str, Any]) -> tuple[int, float]:
+            if event["event_id"] in linked:
+                return 0, 0.0
+            if moment is None:
+                return 1, 0.0
+            try:
+                return 1, abs((datetime.fromisoformat(event["start"]) - moment).total_seconds())
+            except (KeyError, TypeError, ValueError):
+                return 1, 0.0
+
+        state = {"budget": budget, "speaker": speaker_budget}
+
+        async def less_recording() -> bool:
+            before = (list(result["transcripts"]), result["speaker_review"])
+            while (state["budget"] or state["speaker"]) and before == (
+                result["transcripts"],
+                result["speaker_review"],
+            ):
+                state["budget"] //= 2
+                state["speaker"] //= 2
+                result["transcripts"], result["transcript_omitted_characters"] = passages(
+                    transcripts, terms, state["budget"]
+                )
+                if result["speaker_review"] and not result["speaker_review"].get("omitted"):
+                    result["speaker_review"] = await speaker_names.evidence(
+                        self, note, result["events"], state["speaker"], keep
+                    )
+            return before != (result["transcripts"], result["speaker_review"])
+
+        steps = [
+            input_fit.Step("meetings", lambda: input_fit.keep_meetings(result, 5, near)),
+            input_fit.Step("people", lambda: input_fit.keep_named_people(result, text, 10)),
+            input_fit.Step("tags", lambda: input_fit.plain_tags(result)),
+            input_fit.Step("recording", less_recording),
+            input_fit.Step("meetings", lambda: input_fit.keep_meetings(result, 1, near)),
+            input_fit.Step("people", lambda: input_fit.drop_people(result)),
+            input_fit.Step("tags", lambda: input_fit.drop_tags(result)),
+            input_fit.Step("note", lambda: input_fit.cut_body(result, full, limit, terms)),
+        ]
+        await input_fit.fit(result, limit, steps)
+
+    def note_moment(self, note: Any) -> datetime | None:
+        """When the note's meeting was, as well as the note says; none when it does not say."""
+        recording = next(
+            (r for r in self.recordings.jobs() if r.note_id == note.id and r.source_id), None
+        )
+        try:
+            if recording is not None and recording.captured_at:
+                return datetime.fromisoformat(recording.captured_at)
+            schema = self.store.control.schema()
+            day, start = (
+                note_date(note.frontmatter, schema),
+                note_start_time(note.frontmatter, schema),
+            )
+            if day and start:
+                zone = ZoneInfo(self.store.control.settings().general.timezone)
+                return datetime.combine(day, start, zone)
+        except (ValueError, TypeError):
+            pass
+        return None
+
+    def linked_events(self, note: Any) -> set[str]:
+        """The meetings the owner or Coppermind already tied to this note."""
+        assignment = self.config().assignments["enrichment"]
+        linked = set(self.read("associations", {}).get(note.id, {}).get("events", []))
+        meeting = note.frontmatter.get(assignment.event_key(note.frontmatter))
+        if assignment.event_field and isinstance(meeting, str) and meeting:
+            linked.add(meeting)
+        return linked
 
     def speaker_budget(self) -> int:
         return min(
@@ -1715,6 +1816,7 @@ class ContextService:
             job.attempts += 1
             job.reply, job.retry_after, job.summary_limits = "", "", ""
             job.problems, job.repairs = [], []
+            job.fit_version, job.trimmed = input_fit.FIT_VERSION, ""
             self.save_job(job)
             if job.purpose == "dossier":
                 await extract(self, job)
@@ -1724,6 +1826,25 @@ class ContextService:
                 return
             evidence = await self.evidence(job)
             assignment = self.config().assignments["enrichment"]
+            job.input_size, job.input_limit = (
+                sum(job.input_parts.values()),
+                assignment.max_input_chars,
+            )
+            job.trimmed = input_fit.notice(
+                evidence.get("left_out", []), job.input_size, assignment.max_input_chars
+            )
+            if evidence.get("left_out"):
+                log.info(
+                    "enrichment job %s for note %s was cut to fit: left_out=%s size=%s limit=%s "
+                    "sent=%s parts=%s",
+                    job.id,
+                    job.path,
+                    ",".join(evidence["left_out"]),
+                    job.input_size,
+                    job.input_limit,
+                    size_of(evidence),
+                    input_fit.describe(job.input_parts),
+                )
             try:
                 connection = self.connection(assignment.connection)
                 self.require_discovered(connection.id, assignment.model)
@@ -1815,6 +1936,9 @@ class ContextService:
             job.state = "suggested"
             job.succeeded_at = now()
             job.set_error()
+            if evidence.get("left_out"):
+                job.input_size = sum(job.input_parts.values())
+                job.input_limit = assignment.max_input_chars
             self.save_job(job)
             if speaker:
                 # A confident event suggestion may have linked the calendar after the first
@@ -1888,11 +2012,15 @@ class ContextService:
             stale = str(exc).startswith("stale:")
             job.state = "stale" if stale else "failed"
             if isinstance(exc, InputLimitError):
+                # The same request would be refused again, so it is not asked again until the
+                # note, the limit or the way a request is fitted changes.
+                job.attempt_limit = job.attempts
                 job.set_error(
                     _size_error(exc.size, exc.limit, at_least=exc.at_least),
                     "input-limit",
                     exc.size,
                     exc.limit,
+                    plain=_size_plain(exc.size, exc.limit),
                 )
             elif isinstance(exc, answer_shape.AnswerShapeError):
                 job.set_error(
@@ -1955,12 +2083,15 @@ class ContextService:
             # A pydantic ValidationError can echo model output; every other error here
             # comes from Coppermind or the provider client and is safe to log in full.
             log.warning(
-                "enrichment job %s for note %s failed: rule=%s state=%s reason=%s",
+                "enrichment job %s for note %s failed: rule=%s state=%s reason=%s%s",
                 job.id,
                 job.path,
                 job.error_rule or type(exc).__name__,
                 job.state,
                 type(exc).__name__ if isinstance(exc, ValidationError) else str(exc),
+                f" size={exc.size} limit={exc.limit} parts={input_fit.describe(job.input_parts)}"
+                if isinstance(exc, InputLimitError)
+                else "",
             )
         except Exception:
             job.state = "failed"
@@ -2546,6 +2677,10 @@ class ContextService:
                 and (
                     previous.config_hash != self.config_hash()
                     or previous.schema_hash != self.schema_hash()
+                    or (
+                        previous.error_rule == "input-limit"
+                        and previous.fit_version < input_fit.FIT_VERSION
+                    )
                 )
             ):
                 previous.config_hash = self.config_hash()
@@ -2643,6 +2778,11 @@ class ContextService:
                         or known.source_versions != source_versions
                         or known.config_hash != self.config_hash()
                         or (known.summary_limits and known.summary_limits != self.summary_limits())
+                        # Refused for its size before requests were cut to fit.
+                        or (
+                            known.error_rule in {"input-limit", "summary-input-limit"}
+                            and known.fit_version < input_fit.FIT_VERSION
+                        )
                         or known.schema_hash != self.schema_hash()
                         or (
                             self.config().lifecycle_enabled
