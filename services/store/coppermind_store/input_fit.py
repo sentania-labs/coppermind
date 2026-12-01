@@ -1,9 +1,10 @@
 """Make what is sent to the model fit its limit by leaving out the least useful parts first.
 
-A note is never refused for its size. What the model is given is cut in a fixed order, the
-parts it could most do without first and the note itself last, and the owner is told in plain
-words what was left out. The same order serves every request that sends a note: the
-suggestions, and the facts taken from a reviewed note.
+What the model is given for the suggestions is cut in a fixed order, the parts it could most
+do without first and the note itself last, and the owner is told in plain words what was left
+out. Only when the note's properties and the fields to fill are themselves over the limit is
+the job refused, and it says so in plain words. The facts taken from a reviewed note are not
+cut this way: that request only halves its transcript excerpts and can still be refused.
 """
 
 from __future__ import annotations
