@@ -1486,6 +1486,7 @@ class ContextService:
             return 1, abs((start - moment).total_seconds())
 
         state = {"budget": budget, "speaker": speaker_budget}
+        least = 2 if len({event["event_id"] for event in result["events"]}) > 1 else 1
 
         async def less_recording() -> bool:
             before = (list(result["transcripts"]), result["speaker_review"])
@@ -1509,7 +1510,9 @@ class ContextService:
             input_fit.Step("people", lambda: input_fit.keep_named_people(result, text, 10)),
             input_fit.Step("tags", lambda: input_fit.plain_tags(result)),
             input_fit.Step("recording", less_recording),
-            input_fit.Step("meetings", lambda: input_fit.keep_meetings(result, 1, near)),
+            # Never fewer than two when there were two: with one left the owner is no longer
+            # asked which meeting it was.
+            input_fit.Step("meetings", lambda: input_fit.keep_meetings(result, least, near)),
             input_fit.Step("people", lambda: input_fit.drop_people(result)),
             input_fit.Step("tags", lambda: input_fit.drop_tags(result)),
             input_fit.Step("note", lambda: input_fit.cut_body(result, full, limit, terms)),

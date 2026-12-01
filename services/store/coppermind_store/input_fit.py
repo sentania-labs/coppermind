@@ -219,11 +219,17 @@ LEFT_OUT = {
 def keep_meetings(
     result: dict[str, Any], count: int, priority: Callable[[dict[str, Any]], Any]
 ) -> bool:
-    """Keep the `count` meetings that matter most, in the order they came."""
+    """Keep the `count` meetings that matter most, in the order they came. A meeting that
+    comes more than once (one per occurrence) counts once."""
     events = result.get("events", [])
-    if len(events) <= count:
+    if len({event["event_id"] for event in events}) <= count:
         return False
-    best = sorted(range(len(events)), key=lambda i: (priority(events[i]), i))[:count]
+    chosen: set[str] = set()
+    best = []
+    for i in sorted(range(len(events)), key=lambda i: (priority(events[i]), i)):
+        if events[i]["event_id"] in chosen or len(chosen) < count:
+            chosen.add(events[i]["event_id"])
+            best.append(i)
     result["events"] = [events[i] for i in sorted(best)]
     people = {
         key

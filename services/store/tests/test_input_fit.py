@@ -140,3 +140,13 @@ def test_a_note_is_cut_down_to_the_least_worth_reading_before_it_is_given_up_on(
 def test_a_short_note_is_never_cut():
     result: dict[str, Any] = {"note": {"body": "Casey attended.", "frontmatter": {}}, "events": []}
     assert not input_fit.cut_body(result, "Casey attended.", 10, set())
+
+
+def test_a_meeting_that_comes_more_than_once_counts_once_and_the_floor_is_kept():
+    events: list[dict[str, Any]] = [
+        {"event_id": e, "people": []} for e in ("a", "a", "b", "c", "d")
+    ]
+    result: dict[str, Any] = {"events": list(events), "contact_corrections": {}}
+    assert input_fit.keep_meetings(result, 2, lambda e: "abcd".index(e["event_id"]))
+    assert [e["event_id"] for e in result["events"]] == ["a", "a", "b"]
+    assert not input_fit.keep_meetings(result, 2, lambda e: 0)

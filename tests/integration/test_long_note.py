@@ -4,6 +4,7 @@ import json
 import logging
 
 import httpx
+import pytest
 from coppermind_store import context_service, input_fit
 from coppermind_store.context_service import same_evidence
 from coppermind_store.enrichment_models import Suggestion
@@ -338,7 +339,10 @@ async def test_a_reviewed_note_too_long_for_the_people_job_says_only_what_was_cu
     assert "transcript excerpts were cut" in jobs[0].error
 
 
-async def test_an_all_day_event_is_cut_before_a_meeting_with_a_time(store):
+@pytest.mark.parametrize("when", ["2026-10-14", "2026-10-14T09:00:00"])
+async def test_an_all_day_event_is_cut_before_a_meeting_with_a_time(store, when):
+    # Whether or not the note says what time its meeting was, an event with no time of day
+    # never ranks as the nearest one.
     many = meetings(150)
     many[0] = {**many[0], "start": "2026-10-14", "end": "2026-10-15", "title": "Out of office"}
     allday = many[0]["event_id"]
@@ -349,6 +353,7 @@ async def test_an_all_day_event_is_cut_before_a_meeting_with_a_time(store):
     context, seen, job = await a_job(
         store,
         "Casey attended.",
+        frontmatter={"date": when},
         prepare=lambda context: setattr(context, "recording_calendar_candidates", around),
     )
     await context.run_job(job)
@@ -362,3 +367,26 @@ async def test_a_size_failure_from_before_there_was_a_plain_sentence_shows_nothi
     job.set_error("too long", "summary-input-limit")
     assert job.plain == ""
     assert context.review_notes.fill_in(job) is None
+
+
+async def test_meetings_are_never_cut_below_two_so_the_owner_is_still_asked_which(store):
+    # Several meetings at once is what makes a recording ask which one it was; the cut keeps
+    # the choice, and the automatic approval guard still sees more than one meeting.
+    many = meetings(150)
+
+    async def around(note, descriptions=False):
+        return many
+
+    context, seen, job = await a_job(
+        store,
+        "Casey attended.",
+        prepare=lambda context: setattr(context, "recording_calendar_candidates", around),
+    )
+    config = context.config()
+    config.assignments["enrichment"].max_input_chars = 20000
+    context.save_config(config)
+    job = context.load_job(await context.queue_note(job.note_id, force=True))
+    await context.run_job(job)
+    assert job.state == "suggested", (job.error, job.error_rule)
+    assert len({event["event_id"] for event in seen[0]["events"]}) == 2
+    assert len({event["event_id"] for event in job.evidence["events"]}) > 1
