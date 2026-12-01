@@ -2904,6 +2904,7 @@ class ContextService:
                 try:
                     await self.tick()
                     await filled_in.upgrade(self)
+                    await filled_in.add_missing_context(self)
                     self.worker_error = ""
                 except asyncio.CancelledError:
                     raise

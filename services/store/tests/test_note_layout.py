@@ -33,8 +33,8 @@ def test_missing_keys_take_their_shipped_defaults():
     assert frontmatter["reviewed"] is False
     assert frontmatter["sources"] == []
     assert frontmatter["schema_version"] == 1
-    # Nothing is written that the owner would never set: a note is a note, and an account
-    # (not a context) says it was a customer meeting.
+    # A note made by hand is given no context or kind: Coppermind works a context out from who
+    # is on a recording's meeting, and a note is a note.
     assert not {"context", "kind", "time_unknown", "invitees"} & set(frontmatter)
 
 

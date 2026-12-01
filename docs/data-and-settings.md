@@ -38,7 +38,7 @@ date: 2026-09-08T14:02:11
 | Optional keys | `date` (`YYYY-MM-DD`, or a local date-and-time `YYYY-MM-DDTHH:MM:SS` with no UTC offset in the configured timezone, `general.timezone`, `America/Chicago` by default; the one field for a note's date and start time, written as a date-and-time on new notes; a UTC offset is rejected at review validation), `account` (a list of customer names; a plain string is read as a one-item list; never required), `time_unknown` (earlier releases wrote it on a work note with a date-only `date`; it is tolerated on read and never written), `tags` (list), `title` (only when it differs from the heading), `external_refs` (a passthrough map), `unresolved` (set by the curator on an ambiguous filing), `managed` (projections only). A legacy `HH:MM` `time` beside a `date` still validates and files, and a legacy `timezone` is ignored; when a legacy `time` carries its own date and disagrees with `date`, `date` wins and Problems records a `date_mismatch` entry |
 | Shipped `type` suggestions | `work`, `personal`, `reference`, `journal` (default: `reference`); `type` is a free string, so any other value is accepted and files under a folder of that name |
 | Shipped listed tag | `reference`: reference material of either kind, a how-to you wrote or an upgrade deck; it changes nothing about storage or filing |
-| Shipped `context` vocabulary | `internal`, `external`, and `personal`, which is kept only so older notes still validate; a personal note is `type: personal`. Earlier releases wrote `context` on every note; it is still read and validated, but has no default and nothing writes it now, because an account means a customer meeting. It is never required and does not decide where a note files |
+| Shipped `context` vocabulary | `internal`, `external` and `personal`. It has no default: a note is never given a blind one. Coppermind works it out for each note it writes from who is there (see "Context" in `docs/note-workflow.md`), and a value you set is never changed. It is never required and does not decide where a note files |
 | Filenames | Dated types: `YYYY-MM-DD Title.md`. Undated: `Title.md`. Journal: `Journal/YYYY/YYYY-MM-DD.md`. Names are Unicode-normalized, Windows-reserved characters and device names are stripped, capped at 120 characters, and a case-insensitive collision gets a numbered suffix; a reviewed note whose name is taken in its month folder is filed as `Title (2).md`, then `(3)`, and the file already there is never touched |
 | Identity (`ETag`) | `"sha256:<hex of the file's bytes>"`. A move does not change it; a frontmatter write-back does |
 | Unparseable file | Left byte-for-byte untouched, recorded as `state: unparsed` with a reason, indexed by body if it can be decoded at all |
@@ -137,6 +137,8 @@ in Admin. Nothing here needs to be set before the system runs.
 | Section | Key | Default |
 |---|---|---|
 | general | `timezone` | `America/Chicago` |
+| general | `work_domains` | empty: the email domains of your own organisation, set in Admin under Advanced, "Your email domains" |
+| general | `personal_domains` | empty: the email domains you use for personal mail, set in the same place |
 | notes | `notes_folder` | `Notes` |
 | notes | `review_folder` | `Review` |
 | notes | `trash_folder` | `_Trash` |

@@ -43,6 +43,16 @@ def router(wiring: Wiring) -> APIRouter:
                 ui.go("Change", "/admin/settings/timezone"),
             ),
             ui.row(
+                "Your email domains",
+                "Which email domains are yours, so a note with people from outside is external. "
+                + (
+                    "Set."
+                    if settings.general.work_domains or settings.general.personal_domains
+                    else "Not set yet."
+                ),
+                ui.go("Change", "/admin/settings/domains"),
+            ),
+            ui.row(
                 "Folders",
                 f'Waiting notes go in "{e(settings.notes.review_folder)}". Reviewed notes are '
                 "filed by type, year and month.",
