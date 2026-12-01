@@ -349,16 +349,16 @@ async def named_in(store, context, title, name):
 
 async def test_someone_who_is_not_a_person_does_not_come_back_by_name(store):
     context = await configure(store)
-    await named_in(store, context, "First", "Aryks Vole")
+    await named_in(store, context, "First", "Tobin Vole")
     misheard = next(e for e in store.entities.load().entities.values() if e.kind == "person")
-    assert people_pages(store) == ["Aryks Vole.md"]
+    assert people_pages(store) == ["Tobin Vole.md"]
     (store.notes_root / misheard.path).unlink()
     await pass_and_wait(store)
-    later = await named_in(store, context, "Second", "Aryks Vole")
+    later = await named_in(store, context, "Second", "Tobin Vole")
     await reconcile_once(store)
     assert landed_on(store, later) == []
     assert people_pages(store) == []
-    assert [e.name for e in store.entities.load().entities.values()] == ["Aryks Vole"]
+    assert [e.name for e in store.entities.load().entities.values()] == ["Tobin Vole"]
 
 
 async def test_a_name_that_was_folded_into_another_page_lands_there(store):
