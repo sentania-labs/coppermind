@@ -299,8 +299,9 @@ def notice(left_out: list[str], size: int, limit: int) -> str:
     """Said to the owner when a note was read in part: what it came to and what they can do."""
     named = [LEFT_OUT[code] for code in left_out if code in LEFT_OUT]
     where = (
-        "If your model takes more, raise Most the model reads for a note on the Suggestions "
-        "page in Admin, then ask for suggestions again."
+        "To have the whole note read, shorten it, or have whoever runs Coppermind raise the "
+        "limit for this model (max_input_chars in Coppermind's saved configuration) if the "
+        "model takes more, then ask for suggestions again."
     )
     if "note" in left_out:
         extra = f" Also left out: {', '.join(named)}." if named else ""

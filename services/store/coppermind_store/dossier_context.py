@@ -12,7 +12,6 @@ from pydantic import Field
 from coppermind.context_config import ContextModel
 from coppermind.entities import Entity, EntityInput, EntityLedger, Evidence, Fact
 from coppermind.schema import note_date
-from coppermind_store import input_fit
 from coppermind_store.entities import active_facts, digest, email, email_name
 from coppermind_store.transcript_search import passages, search_terms
 
@@ -172,34 +171,10 @@ async def extract(context: ContextService, job: EnrichmentJob) -> None:
         "transcript_omitted_characters": omitted,
         "transcript_sources_omitted": omitted_sources,
     }
-    state = {"budget": budget}
-
-    def less_recording() -> bool:
-        before = list(evidence["transcripts"])
-        while state["budget"] and before == evidence["transcripts"]:
-            state["budget"] //= 2
-            evidence["transcripts"], evidence["transcript_omitted_characters"] = passages(
-                transcripts, terms, state["budget"]
-            )
-        return before != evidence["transcripts"]
-
-    # The same order as for suggestions: the pages the note does not name, the recording's
-    # excerpts, then the note's own text last, as its most useful parts.
-    text = note.body + "\n" + json.dumps(note.frontmatter, default=str)
-    job.input_parts = input_fit.parts_of(evidence)
-    await input_fit.fit(
-        evidence,
-        assignment.max_input_chars,
-        [
-            input_fit.Step("people", lambda: input_fit.keep_named_people(evidence, text, 10)),
-            input_fit.Step("recording", less_recording),
-            input_fit.Step("people", lambda: input_fit.drop_people(evidence)),
-            input_fit.Step(
-                "note",
-                lambda: input_fit.cut_body(evidence, note.body, assignment.max_input_chars, terms),
-            ),
-        ],
-    )
+    while budget and len(json.dumps(evidence, ensure_ascii=False)) > assignment.max_input_chars:
+        budget //= 2
+        evidence["transcripts"], omitted = passages(transcripts, terms, budget)
+        evidence["transcript_omitted_characters"] = omitted
     connection = context.connection(assignment.connection)
     context.require_discovered(connection.id, assignment.model)
     output, usage = await context.provider.suggest(

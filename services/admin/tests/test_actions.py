@@ -1054,27 +1054,6 @@ def test_response_limit_keeps_an_existing_custom_value(admin):
     assert "Current (12,345)" in page
 
 
-def test_the_most_the_model_reads_is_visible_and_saved(admin):
-    client, _, store = admin
-    store.views["suggestions"]["max_input_chars"] = 100000
-    store.views["suggestions"]["summary_max_input_chars"] = 750000
-    page = client.get("/admin/suggestions").text
-    assert 'name="max_input_chars"' in page and 'value="100000" selected' in page
-    assert 'aria-label="Most the model reads for a note" data-auto' in page
-    assert 'name="summary_max_input_chars"' in page and "Current (750,000)" in page
-    assert 'aria-label="Most the model reads for a whole recording" data-auto' in page
-    store.answers["suggestions-input-limit"] = {"max_input_chars": 200000}
-    response = post(client, "/admin/suggestions/input-limit", {"max_input_chars": "200000"})
-    assert store.asked("suggestions-input-limit") == [{"max_input_chars": "200000"}]
-    assert "Notes that were too long for the model are tried again by themselves" in follow(
-        client, response
-    )
-    store.answers["suggestions-input-limit"] = {"summary_max_input_chars": 500000}
-    response = post(client, "/admin/suggestions/input-limit", {"summary_max_input_chars": "500000"})
-    assert store.asked("suggestions-input-limit")[-1] == {"summary_max_input_chars": "500000"}
-    assert "summary of an older recording" in follow(client, response)
-
-
 def test_cutoff_error_links_to_suggestion_setting(admin):
     client, _, store = admin
     item = store.views["incoming-item"]

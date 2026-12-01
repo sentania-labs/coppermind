@@ -108,23 +108,21 @@ async def prepare(
     evidence = {"transcript": artifact.content}
     size = len(json.dumps(evidence, ensure_ascii=False))
     if size > assignment.summary_max_input_chars:
-        # Part of a transcript is not summarized: it would read as the whole meeting. The note
-        # is still filled in, and the owner is told why there is no summary and what to do.
-        job.trimmed = " ".join(
-            filter(
-                None,
-                [
-                    job.trimmed,
-                    f"The recording comes to {size:,} characters and the model is set to read "
-                    f"{assignment.summary_max_input_chars:,} at once for a summary, so no "
-                    "summary was written. Everything else was filled in. If your model takes "
-                    "more, raise Most the model reads for a whole recording on the "
-                    "Suggestions page in Admin, then write the summary again, or write it "
-                    "yourself.",
-                ],
-            )
+        job.summary_limits = context.summary_limits()
+        raise JobRejected(
+            "summary-input-limit",
+            f"The full meeting transcript needs {size:,} characters; the summary limit is "
+            f"{assignment.summary_max_input_chars:,}. No partial transcript was sent.",
+            "Use an AI service whose model has room for a transcript this long, or write "
+            "the summary yourself. Whoever runs the server can raise the limit "
+            "(summary_max_input_chars in Coppermind's saved configuration) if the model has "
+            "room for the transcript and the answer.",
+            f"The recording comes to {size:,} characters and the model is set to read "
+            f"{assignment.summary_max_input_chars:,} at once for a summary, so this note was "
+            "not filled in. Use a model that takes more, or write the summary yourself, or "
+            "have whoever runs Coppermind raise the summary limit (summary_max_input_chars in "
+            "Coppermind's saved configuration), and the note is then tried again by itself.",
         )
-        return None
     return evidence
 
 

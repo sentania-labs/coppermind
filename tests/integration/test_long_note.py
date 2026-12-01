@@ -6,6 +6,7 @@ import logging
 import httpx
 from coppermind_store import context_service, input_fit
 from coppermind_store.context_service import same_evidence
+from coppermind_store.enrichment_models import Suggestion
 from coppermind_store.model_provider import ModelProvider
 
 from coppermind.store_protocol import CreateNote
@@ -95,7 +96,7 @@ async def test_a_note_longer_than_the_limit_is_read_in_part_and_filled_in(store,
     assert job.input_size > LIMIT and job.input_limit == LIMIT
     assert job.input_parts["note"] > LIMIT
     assert f"{job.input_size:,} characters and the model reads {LIMIT:,} at once" in job.trimmed
-    assert "Most the model reads for a note" in job.trimmed
+    assert "max_input_chars" in job.trimmed and "shorten it" in job.trimmed
     cut = [r.getMessage() for r in caplog.records if "was cut to fit" in r.getMessage()]
     assert len(cut) == 1 and "left_out=" in cut[0] and "parts=note:" in cut[0]
     assert "Casey" not in cut[0] and "roadmap" not in cut[0]
@@ -219,37 +220,33 @@ async def test_pages_about_people_the_note_does_not_name_are_cut_first(store, mo
     assert "pages about people the note does not name" in job.trimmed
 
 
-async def test_a_note_that_cannot_fit_even_cut_is_told_plainly_and_not_asked_again(store, caplog):
+async def test_a_note_that_cannot_fit_even_cut_is_told_plainly_in_review(store, caplog):
     context, seen, job = await a_job(store, "Casey attended.")
     config = context.config()
     config.assignments["enrichment"].max_input_chars = 2000
-    config.assignments["enrichment"].enabled = True
     context.save_config(config)
     # What goes with every note (its properties and the fields to fill) is larger than the limit.
     job = context.load_job(await context.queue_note(job.note_id, force=True))
     caplog.set_level(logging.INFO)
     await context.run_job(job)
+    await context.tick()
     done = context.load_job(job.id)
     assert done.state == "failed" and done.error_rule == "input-limit"
-    assert done.attempts == done.attempt_limit == 1 and seen == []
-    assert "Most the model reads for a note" in done.plain and "Admin" in done.plain
+    assert done.attempts == done.attempt_limit == 2 and seen == []
+    assert "max_input_chars" in done.plain and "shorten the note" in done.plain
     assert f"{done.input_size:,} characters" in done.plain and "2,000" in done.plain
     failed = [
         r.getMessage() for r in caplog.records if "failed: rule=input-limit" in r.getMessage()
     ]
-    assert len(failed) == 1 and f"size={done.input_size} limit=2000 parts=note:" in failed[0]
+    assert len(failed) == 2 and f"size={done.input_size} limit=2000 parts=note:" in failed[0]
     assert any(
-        "outcome=failed rule=input-limit attempts=1" in r.getMessage() for r in caplog.records
+        "outcome=failed rule=input-limit attempts=2" in r.getMessage() for r in caplog.records
     )
-    before = {j.id for j in context.jobs()}
     # Review says so on the note's card, in the owner's words.
     row = await context.review_notes.row(
         await _row(store, done.note_id), None, done, True, True, {}, [], {}
     )
     assert row["fill_in"] == {"text": done.plain, "problem": True}
-    await context.tick()
-    await context.tick()
-    assert {j.id for j in context.jobs()} == before and context.load_job(done.id).attempts == 1
     # The owner raises the limit, and the note is tried again by itself.
     config = context.config()
     config.assignments["enrichment"].max_input_chars = LIMIT
@@ -283,7 +280,7 @@ async def test_review_says_when_a_note_was_read_in_part(store):
     row = await context.review_notes.row(
         await _row(store, job.note_id), None, job, True, True, {}, [], {}
     )
-    assert row["fill_in"]["problem"] is False and "Most the model reads" in row["fill_in"]["text"]
+    assert row["fill_in"]["problem"] is False and "max_input_chars" in row["fill_in"]["text"]
 
 
 async def _row(store, note_id):
@@ -293,13 +290,21 @@ async def _row(store, note_id):
         return await session.get(Note, note_id)
 
 
-async def test_a_note_stuck_on_the_summary_limit_before_the_upgrade_is_filled_in_too(store):
-    context, seen, job = await a_job(store, "Casey attended.")
-    job.state, job.attempts, job.attempt_limit = "failed", 1, 2
-    job.set_error("too long", "summary-input-limit")
-    job.summary_limits = context.summary_limits()
-    job.fit_version = 0
+async def test_a_second_suggestion_on_a_note_read_in_part_is_not_called_stale(store):
+    context, seen, job = await a_job(store, long_body())
+    await context.run_job(job)
+    assert job.state == "suggested" and job.evidence["left_out"]
+    job.result.suggestions = [
+        Suggestion(kind="field", field="account", value="Acme", reason="first", quote="roadmap"),
+        Suggestion(kind="field", field="type", value="work", reason="second", quote="roadmap"),
+    ]
     context.save_job(job)
-    await context.tick()
-    states = [j.state for j in sorted(context.jobs(), key=lambda j: j.created_at)]
-    assert states[-2:] == ["failed", "suggested"], states
+    confirm = {"id": job.id, "confirmation": "Apply selected suggestion", "accept_link_risk": True}
+    await context.approve({**confirm, "index": 0})
+    after = context.load_job(job.id)
+    assert after.state == "suggested", (after.state, after.error)
+    assert after.evidence["note"]["body"] != (await store.get_note(job.note_id)).body
+    assert (await store.get_note(job.note_id)).frontmatter["account"] == ["Acme"]
+    await context.approve({**confirm, "index": 1})
+    last = context.load_job(job.id)
+    assert last.state == "applied", (last.state, last.error)

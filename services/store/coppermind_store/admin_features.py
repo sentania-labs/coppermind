@@ -193,8 +193,6 @@ class Features:
             "descr": assignment.send_calendar_descriptions,
             "wait_s": assignment.timeout_s,
             "max_output_tokens": assignment.max_output_tokens,
-            "max_input_chars": assignment.max_input_chars,
-            "summary_max_input_chars": assignment.summary_max_input_chars,
             "summary_custom": bool(assignment.summary_directions),
             "waiting": len(waiting),
             "older": older,
@@ -295,23 +293,6 @@ class Features:
             raise ValueError("Enter a response limit between 256 and 65536.")
         await self._update_enrichment(max_output_tokens=limit)
         return {"max_output_tokens": limit}
-
-    async def suggestions_input_limit(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """The most text the model reads at once: for one note, or for a whole recording."""
-        ranges = {"max_input_chars": (2000, 200000), "summary_max_input_chars": (2000, 2000000)}
-        keys = [key for key in ranges if key in payload]
-        if len(keys) != 1:
-            raise ValueError("Choose one limit to change.")
-        key = keys[0]
-        low, high = ranges[key]
-        try:
-            limit = int(payload[key])
-        except (TypeError, ValueError):
-            raise ValueError(f"Enter a limit between {low:,} and {high:,} characters.") from None
-        if not low <= limit <= high:
-            raise ValueError(f"Enter a limit between {low:,} and {high:,} characters.")
-        await self._update_enrichment(**{key: limit})
-        return {key: limit}
 
     async def writeup_settings(self) -> dict[str, Any]:
         from coppermind.recording_writeup import DEFAULT_PROMPT, DISPLAY_RULES, effective_prompt

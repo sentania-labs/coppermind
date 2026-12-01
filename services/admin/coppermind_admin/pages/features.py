@@ -229,12 +229,6 @@ touched.</p>
             choices.append((str(current), f"Current ({current:,})"))
         return choices
 
-    def input_choices(current: int, values: tuple[int, ...]) -> list[tuple[str, str]]:
-        choices = [(str(value), f"{value:,}") for value in values]
-        if str(current) not in {value for value, _ in choices}:
-            choices.append((str(current), f"Current ({current:,})"))
-        return sorted(choices, key=lambda item: int(item[0]))
-
     async def suggestions_now(ctx: Ctx, data: dict[str, Any]) -> Response:
         service = data["service"]
         state = data["state"]
@@ -328,33 +322,6 @@ touched.</p>
                 )
                 + ' <span class="lat-hint">Raise this if summaries stop early or fail '
                 "on a thinking model.</span>",
-            ),
-            ui.row(
-                "Most the model reads for a note",
-                ui.quick_select(
-                    "/admin/suggestions/input-limit",
-                    "max_input_chars",
-                    "Most the model reads for a note",
-                    input_choices(data["max_input_chars"], (20000, 40000, 60000, 100000, 200000)),
-                    str(data["max_input_chars"]),
-                )
-                + ' <span class="lat-hint">characters, with what goes with the note. A longer '
-                "note is read in part. Raise this to what your model takes.</span>",
-            ),
-            ui.row(
-                "Most the model reads for a whole recording",
-                ui.quick_select(
-                    "/admin/suggestions/input-limit",
-                    "summary_max_input_chars",
-                    "Most the model reads for a whole recording",
-                    input_choices(
-                        data["summary_max_input_chars"],
-                        (100000, 200000, 500000, 1000000, 2000000),
-                    ),
-                    str(data["summary_max_input_chars"]),
-                )
-                + ' <span class="lat-hint">characters. Used for the summary of an older '
-                "recording note, which is not written when the recording is longer.</span>",
             ),
             ui.row(
                 "Longest wait for an answer",
@@ -561,24 +528,6 @@ touched.</p>
         if isinstance(result, Response):
             return result
         ctx.say("ok", "Saved. The next suggestions and summaries use the new response limit.")
-        return ctx.go("/admin/suggestions")
-
-    @routes.post("/admin/suggestions/input-limit", include_in_schema=False)
-    async def suggestions_input_limit(request: Request) -> Response:
-        ctx = Ctx(request, wiring)
-        form = await ctx.form()
-        key = "summary_max_input_chars" if "summary_max_input_chars" in form else "max_input_chars"
-        result = await saved(
-            ctx, "suggestions-input-limit", {key: form.get(key, "")}, "/admin/suggestions"
-        )
-        if isinstance(result, Response):
-            return result
-        ctx.say(
-            "ok",
-            "Saved. Notes that were too long for the model are tried again by themselves."
-            if key == "max_input_chars"
-            else "Saved. The next summary of an older recording uses the new limit.",
-        )
         return ctx.go("/admin/suggestions")
 
     @routes.post("/admin/suggestions/wait", include_in_schema=False)

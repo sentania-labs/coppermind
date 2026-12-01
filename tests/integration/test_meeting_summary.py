@@ -331,6 +331,7 @@ async def test_full_transcript_summary_waits_for_owner_and_replays_once(
 @pytest.mark.parametrize(
     "failure,rule",
     [
+        ("limit", "summary-input-limit"),
         ("context", "model-too-long"),
         ("shape", "answer-shape"),
     ],
@@ -338,7 +339,12 @@ async def test_full_transcript_summary_waits_for_owner_and_replays_once(
 async def test_summary_failures_are_durable_problems_with_no_partial_note(
     store, standin, failure, rule
 ):
-    context, note, job, requests = await setup_recording(store, standin, failure=failure)
+    context, note, job, requests = await setup_recording(
+        store,
+        standin,
+        limit=60000 if failure == "limit" else 200000,
+        failure=failure,
+    )
     assert job.state == "failed", job.error
     assert rule in job.error_rule
     assert context.load_job(job.id).error == job.error
@@ -346,40 +352,28 @@ async def test_summary_failures_are_durable_problems_with_no_partial_note(
     assert any(
         item["id"] == job.id for item in (await context.attention({}))["failed_jobs"]["items"]
     )
-    sent = sum("transcript" in request for request in requests)
-    # A refusal that says the text is too long is not retried; a wrong shape is asked
-    # again once, told what was wrong.
-    assert sent == (1 if failure == "context" else 2)
+    if failure == "limit":
+        assert not any("transcript" in request for request in requests)
+        assert requests == []
+        assert "the summary limit is 60,000" in job.error
+        assert "No partial transcript was sent" in job.error
+        assert "summary_max_input_chars" in job.error
+    else:
+        sent = sum("transcript" in request for request in requests)
+        # A refusal that says the text is too long is not retried; a wrong shape is asked
+        # again once, told what was wrong.
+        assert sent == (1 if failure == "context" else 2)
 
 
-async def test_a_recording_over_the_summary_limit_is_filled_in_without_a_summary(store, standin):
+async def test_raising_summary_limit_retries_the_whole_transcript(store, standin):
     context, note, job, requests = await setup_recording(store, standin, limit=60000)
-    # Part of a transcript is never summarized as if it were the whole meeting; everything
-    # else is filled in, and the owner is told why there is no summary and what to do.
-    assert job.state == "suggested", job.error
-    assert job.result.meeting_summary is None
-    assert not any("transcript" in request for request in requests)
-    assert len(requests) == 1
-    assert "no summary was written" in job.trimmed
-    assert "is set to read 60,000 at once for a summary" in job.trimmed
-    assert "Most the model reads for a whole recording" in job.trimmed
-    assert (await store.get_note(note.id)).body == note.body
-    assert context.review_notes.fill_in(job) == {"text": job.trimmed, "problem": False}
-
-
-async def test_raising_summary_limit_writes_the_whole_transcript_when_asked_again(store, standin):
-    context, note, job, requests = await setup_recording(store, standin, limit=60000)
-    assert job.state == "suggested" and job.result.meeting_summary is None
+    assert job.state == "failed"
     config = context.config()
     config.assignments["enrichment"].summary_max_input_chars = 300000
     context.save_config(config)
-    # Raising the limit does not send the recording anywhere by itself.
-    await context.tick()
-    assert [item.id for item in context.jobs()] == [job.id]
-    fresh = context.load_job(await context.queue_note(note.id, force=True, fresh=True))
+    fresh = context.load_job(await context.queue_note(note.id, force=True))
     await context.run_job(fresh)
     assert fresh.state == "suggested", fresh.error
-    assert fresh.result.meeting_summary is not None and fresh.trimmed == ""
     assert sum("transcript" in request for request in requests) == 1
 
 
@@ -405,6 +399,20 @@ async def test_summary_limit_edit_keeps_pending_suggestions_reviewable(store, st
         }
     )
     assert receipt["state"] == "complete"
+    assert sum("transcript" in request for request in requests) == 1
+
+
+async def test_summary_limit_change_retries_only_a_summary_that_failed_on_it(store, standin):
+    context, note, job, requests = await setup_recording(store, standin, limit=60000)
+    assert job.state == "failed" and job.error_rule == "summary-input-limit"
+    await context.tick()
+    assert [item.id for item in context.jobs()] == [job.id]
+    config = context.config()
+    config.assignments["enrichment"].summary_max_input_chars = 300000
+    context.save_config(config)
+    await context.tick()
+    jobs = sorted(context.jobs(), key=lambda item: item.created_at)
+    assert [item.state for item in jobs] == ["failed", "suggested"]
     assert sum("transcript" in request for request in requests) == 1
 
 
@@ -610,3 +618,20 @@ async def test_a_refused_summary_names_the_part_and_keeps_the_answer(store, stan
     assert job.problems[0]["reason"] == "must be text"
     assert job.plain == ("The model's answer could not be used. The Summary section must be text.")
     assert job.reply == '{"summary": 42}'
+
+
+async def test_a_recording_over_the_summary_limit_says_why_in_plain_words_where_he_reviews(
+    store, standin
+):
+    context, note, job, requests = await setup_recording(store, standin, limit=60000)
+    assert job.state == "failed" and job.error_rule == "summary-input-limit"
+    # It is tried again as before, and said to the owner once the tries are used.
+    await context.tick()
+    job = context.load_job(job.id)
+    assert job.attempts == job.attempt_limit
+    assert requests == []
+    assert "is set to read 60,000 at once for a summary" in job.plain
+    assert "summary_max_input_chars" in job.plain and "write the summary yourself" in job.plain
+    assert context.review_notes.fill_in(job) == {"text": job.plain, "problem": True}
+    # The original failure and its retry on a changed limit are untouched.
+    assert "No partial transcript was sent" in job.error

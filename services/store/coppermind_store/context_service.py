@@ -86,8 +86,8 @@ def _size_error(size: int, limit: int, *, at_least: bool = False) -> str:
         f"The input for the model (note, transcripts and calendar context) is "
         f"{'at least ' if at_least else ''}{size:,} "
         f"characters; the limit is {limit:,}. Nothing was sent, even after the note, the "
-        "meetings, the people pages, the tags and the recording were cut. Raise Most the "
-        "model reads for a note on the Suggestions page in Admin."
+        "meetings, the people pages, the tags and the recording were cut. Shorten the note or "
+        "raise max_input_chars in Coppermind's saved configuration."
     )
 
 
@@ -96,18 +96,21 @@ def _size_plain(size: int, limit: int) -> str:
     return (
         f"Even with everything else left out, the model could not be given this note: it "
         f"comes to {size:,} characters and the model is set to read {limit:,} at once. The "
-        "note is as you left it and you can review it yourself. Or raise Most the model reads "
-        "for a note on the Suggestions page in Admin to what your model takes, and Coppermind "
-        "will try this note again by itself."
+        "note is as you left it and you can review it yourself. To have it filled in, shorten "
+        "the note, or have whoever runs Coppermind raise the limit for this model (max_input_chars "
+        "in Coppermind's saved configuration) if the model takes more; the note is then tried "
+        "again by itself."
     )
 
 
 class JobRejected(ValueError):
     """A job broke a validation rule; the message is safe to show the owner."""
 
-    def __init__(self, rule: str, detail: str, next_step: str) -> None:
+    def __init__(self, rule: str, detail: str, next_step: str, plain: str = "") -> None:
         super().__init__(f"{detail} ({rule}). {next_step}")
         self.rule = rule
+        # The same failure in whole sentences for the owner, when the message above is not.
+        self.plain = plain
 
 
 class JobSkipped(ValueError):
@@ -2012,9 +2015,6 @@ class ContextService:
             stale = str(exc).startswith("stale:")
             job.state = "stale" if stale else "failed"
             if isinstance(exc, InputLimitError):
-                # The same request would be refused again, so it is not asked again until the
-                # note, the limit or the way a request is fitted changes.
-                job.attempt_limit = job.attempts
                 job.set_error(
                     _size_error(exc.size, exc.limit, at_least=exc.at_least),
                     "input-limit",
@@ -2033,7 +2033,7 @@ class ContextService:
             elif isinstance(exc, JobSkipped):
                 job.set_error(str(exc), "skipped")
             elif isinstance(exc, JobRejected):
-                job.set_error(str(exc), exc.rule, reply=job.reply)
+                job.set_error(str(exc), exc.rule, reply=job.reply, plain=exc.plain)
             elif isinstance(exc, ProviderError):
                 if exc.rule == "provider-incomplete":
                     job.usage = exc.usage
@@ -2435,6 +2435,34 @@ class ContextService:
             self.save_job(job)
             return await self.finish_approval(job)
 
+    async def refit_evidence(self, job: EnrichmentJob) -> None:
+        """Keep a long note's stored evidence cut the way a new request for it is cut.
+
+        What is stored for a note read in part must stay what `evidence()` would send now, or
+        the next approval finds the two different and calls the suggestions stale."""
+        if not job.evidence.get("left_out"):
+            return
+        try:
+            fresh = await self.evidence(job)
+        except ValueError:
+            return
+        keys = (
+            "note",
+            "dossiers",
+            "events",
+            "contact_corrections",
+            "tags",
+            "tag_aliases",
+            "transcripts",
+            "transcript_omitted_characters",
+        )
+        for key in keys:
+            job.evidence[key] = fresh[key]
+        if fresh.get("left_out"):
+            job.evidence["left_out"] = fresh["left_out"]
+        else:
+            job.evidence.pop("left_out", None)
+
     async def finish_approval(self, job: EnrichmentJob) -> dict[str, Any]:
         approval = job.pending_approval
         if approval is None:
@@ -2498,6 +2526,8 @@ class ContextService:
             "body": note.body,
         }
         job.evidence["dossiers"] = dossiers
+        if rebuilt:
+            await self.refit_evidence(job)
         if not (job.evidence.get("speaker_review") or {}).get("omitted"):
             job.evidence["speaker_review"] = await speaker_names.evidence(
                 self,
@@ -2677,10 +2707,6 @@ class ContextService:
                 and (
                     previous.config_hash != self.config_hash()
                     or previous.schema_hash != self.schema_hash()
-                    or (
-                        previous.error_rule == "input-limit"
-                        and previous.fit_version < input_fit.FIT_VERSION
-                    )
                 )
             ):
                 previous.config_hash = self.config_hash()
@@ -2780,7 +2806,7 @@ class ContextService:
                         or (known.summary_limits and known.summary_limits != self.summary_limits())
                         # Refused for its size before requests were cut to fit.
                         or (
-                            known.error_rule in {"input-limit", "summary-input-limit"}
+                            known.error_rule == "input-limit"
                             and known.fit_version < input_fit.FIT_VERSION
                         )
                         or known.schema_hash != self.schema_hash()

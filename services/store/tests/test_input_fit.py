@@ -106,7 +106,7 @@ def test_the_owner_is_told_in_plain_words_what_was_left_out_and_what_to_do():
     said = input_fit.notice(["meetings", "note"], 142300, 60000)
     assert "142,300 characters" in said and "60,000" in said
     assert "start of the note" in said and "meetings further from the note's time" in said
-    assert "Most the model reads for a note" in said and "Admin" in said
+    assert "max_input_chars" in said and "shorten it" in said
     kept = input_fit.notice(["people", "tags"], 90000, 60000)
     assert "read in full" in kept and "pages about people the note does not name" in kept
     assert input_fit.notice([], 10, 60000) == ""

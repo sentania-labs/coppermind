@@ -97,6 +97,10 @@ class Unwritable(Exception):
     """A rewrite that cannot start, with the reason in words for the owner."""
 
 
+# The refusals for size, which the card says in the owner's words.
+SIZE_RULES = frozenset({"input-limit", "summary-input-limit"})
+
+
 class ReviewNotes:
     def __init__(self, context: ContextService) -> None:
         self.context = context
@@ -249,7 +253,7 @@ class ReviewNotes:
         reason it could not be done, or that only part of a long note was read."""
         if job is None:
             return None
-        if job.state == "failed" and job.ended == "failed" and job.error_rule == "input-limit":
+        if job.state == "failed" and job.ended == "failed" and job.error_rule in SIZE_RULES:
             return {"text": job.plain, "problem": True}
         if job.state in {"suggested", "applying", "applied"} and job.trimmed:
             return {"text": job.trimmed, "problem": False}

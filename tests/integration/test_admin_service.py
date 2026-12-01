@@ -794,24 +794,3 @@ async def test_suggestions_response_limit_is_saved_and_validated(store):
     with pytest.raises(ValueError):
         await store.admin.act("suggestions-response-limit", {"max_output_tokens": "65537"})
     assert store.context.config().assignments["enrichment"].max_output_tokens == 65536
-
-
-async def test_suggestions_input_limit_is_saved_and_validated(store):
-    await configure(store)
-    view = await store.admin.act("suggestions", {})
-    assert view["max_input_chars"] == 60000 and view["summary_max_input_chars"] == 200000
-    await store.admin.act("suggestions-input-limit", {"max_input_chars": "100000"})
-    await store.admin.act("suggestions-input-limit", {"summary_max_input_chars": "500000"})
-    view = await store.admin.act("suggestions", {})
-    assert view["max_input_chars"] == 100000 and view["summary_max_input_chars"] == 500000
-    for bad in (
-        {"max_input_chars": "1999"},
-        {"max_input_chars": "200001"},
-        {"max_input_chars": "many"},
-        {"summary_max_input_chars": "2000001"},
-        {"max_input_chars": "5000", "summary_max_input_chars": "5000"},
-        {},
-    ):
-        with pytest.raises(ValueError):
-            await store.admin.act("suggestions-input-limit", bad)
-    assert store.context.config().assignments["enrichment"].max_input_chars == 100000

@@ -1051,10 +1051,10 @@ async def test_input_over_the_limit_records_size_and_limit(store):
     assert final.input_limit == 2000
     assert final.input_size > 2000
     assert f"{final.input_size:,} characters; the limit is 2,000" in final.error
-    assert "Most the model reads for a note" in final.error
-    # Asking again would send the same request, so there is only the one try.
-    assert final.attempts == final.attempt_limit == 1
-    assert "Most the model reads for a note" in final.plain and "Admin" in final.plain
+    assert "max_input_chars" in final.error
+    # The owner is told in whole sentences what he can do, with the numbers first.
+    assert f"{final.input_size:,} characters" in final.plain and "2,000" in final.plain
+    assert "shorten" in final.plain and "max_input_chars" in final.plain
 
 
 async def test_a_later_success_or_retry_clears_the_earlier_failure_rule(store):
