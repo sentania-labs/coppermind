@@ -249,7 +249,7 @@ class ReviewNotes:
         reason it could not be done, or that only part of a long note was read."""
         if job is None:
             return None
-        if job.state == "failed" and job.ended == "failed" and job.plain:
+        if job.state == "failed" and job.ended == "failed" and job.error_rule == "input-limit":
             return {"text": job.plain, "problem": True}
         if job.state in {"suggested", "applying", "applied"} and job.trimmed:
             return {"text": job.trimmed, "problem": False}
