@@ -81,18 +81,30 @@ TRANSIENT_STORE_ERRORS = (
 )
 
 
-def _size_error(size: int, limit: int, *, at_least: bool = False) -> str:
+def _size_error(size: int, limit: int, *, at_least: bool = False, dossier: bool = False) -> str:
+    cut = (
+        "the transcript excerpts were cut"
+        if dossier
+        else "the note, the meetings, the people pages, the tags and the recording were cut"
+    )
     return (
         f"The input for the model (note, transcripts and calendar context) is "
         f"{'at least ' if at_least else ''}{size:,} "
-        f"characters; the limit is {limit:,}. Nothing was sent, even after the note, the "
-        "meetings, the people pages, the tags and the recording were cut. Shorten the note or "
-        "raise max_input_chars in Coppermind's saved configuration."
+        f"characters; the limit is {limit:,}. Nothing was sent, even after {cut}. Shorten the "
+        "note or raise max_input_chars in Coppermind's saved configuration."
     )
 
 
-def _size_plain(size: int, limit: int) -> str:
+def _size_plain(size: int, limit: int, *, dossier: bool = False) -> str:
     """The same failure for the owner, who can do something about it."""
+    if dossier:
+        return (
+            f"The model could not be given this note to read its people and companies: it comes "
+            f"to {size:,} characters and the model is set to read {limit:,} at once, even with "
+            "the recording excerpts cut down. To have them added to their pages, shorten the "
+            "note, or have whoever runs Coppermind raise the limit for this model "
+            "(max_input_chars in Coppermind's saved configuration) if the model takes more."
+        )
     return (
         f"Even with everything else left out, the model could not be given this note: it "
         f"comes to {size:,} characters and the model is set to read {limit:,} at once. The "
@@ -2016,11 +2028,16 @@ class ContextService:
             job.state = "stale" if stale else "failed"
             if isinstance(exc, InputLimitError):
                 job.set_error(
-                    _size_error(exc.size, exc.limit, at_least=exc.at_least),
+                    _size_error(
+                        exc.size,
+                        exc.limit,
+                        at_least=exc.at_least,
+                        dossier=job.purpose == "dossier",
+                    ),
                     "input-limit",
                     exc.size,
                     exc.limit,
-                    plain=_size_plain(exc.size, exc.limit),
+                    plain=_size_plain(exc.size, exc.limit, dossier=job.purpose == "dossier"),
                 )
             elif isinstance(exc, answer_shape.AnswerShapeError):
                 job.set_error(

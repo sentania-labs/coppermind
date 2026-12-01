@@ -308,3 +308,31 @@ async def test_a_second_suggestion_on_a_note_read_in_part_is_not_called_stale(st
     await context.approve({**confirm, "index": 1})
     last = context.load_job(job.id)
     assert last.state == "applied", (last.state, last.error)
+
+
+async def test_a_reviewed_note_too_long_for_the_people_job_says_only_what_was_cut(store):
+    context = await configure(store)
+    sent = []
+
+    def serve(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "test-model"}]})
+        sent.append(request)
+        return httpx.Response(500)
+
+    context.provider = ModelProvider(httpx.MockTransport(serve))
+    note = await store.create_note(
+        CreateNote(
+            title="Reviewed", body=long_body(), frontmatter={"reviewed": True, "account": "Acme"}
+        )
+    )
+    config = context.config()
+    config.assignments["enrichment"].max_input_chars = 2000
+    context.save_config(config)
+    await context.tick()
+    jobs = [j for j in context.jobs() if j.note_id == note.id and j.purpose == "dossier"]
+    assert len(jobs) == 1 and jobs[0].error_rule == "input-limit" and sent == []
+    plain = jobs[0].plain
+    assert "people and companies" in plain and "2,000" in plain
+    assert "everything else left out" not in plain and "meetings" not in jobs[0].error
+    assert "transcript excerpts were cut" in jobs[0].error
