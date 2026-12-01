@@ -4,8 +4,8 @@ Each person has a page in `People/` and each company a page in `Companies/`. Ord
 reviewed notes continue to file under `{type}/{yyyy}/{yyyy-mm}/`. Names and
 aliases are searchable through the entity API. Two people can have the same
 name; exact email addresses and what you do to their pages distinguish them.
-A reviewed note's explicit `account` creates or matches a company; an email domain never creates a
-company, and only attaches to a company the account names.
+A reviewed note's explicit `account` creates or matches a company, and so does the email domain
+its people write from: see [companies from email domains](#companies-from-email-domains).
 Email-only people get readable provisional names and retain their addresses as
 aliases. A fuller evidenced name can replace the provisional name.
 
@@ -100,13 +100,40 @@ Each attendee gets an "attended a meeting for" relationship to the company and t
 "met with" relationship to the attendee, both kept in the ledger and read through the entity API,
 not listed on either page. Attending never sets a person's `company`.
 
-A person's `company` is filled from their email domain when exactly one company holds it, or from an
-explicit evidenced `organization` fact. What you write in `company` always wins and is not
-overwritten. A company's known email domains are kept as `domain` facts: when a reviewed note's attendee has an
-email domain with a whole DNS label equal to the normalized account name, for example
-`xcelenergy.com` or `xcel-energy.com` for Xcel Energy, the domain is recorded on the company as a
-`domain` fact with the note as evidence. Public mail domains such as `gmail.com` never qualify.
-A company's page lists its domains in `domains`. Add or remove one there and that always wins.
+## Companies from email domains
+
+A person's company comes from their email domain. A company's page lists the domains that are
+its own in `domains`, and everyone who writes from one of them belongs to that company in every
+note, whether or not the note names the company: their page says so in `company`, and the meeting
+counts as one with that company.
+
+Coppermind works a company's domain out from who was at a meeting, once it knows which domains
+are yours. Set those under Admin, Advanced, as your work and personal domains. Until you do,
+nothing below happens, because every meeting would look like two companies.
+
+- **A note names a company whose domain is not known yet**, and everyone there who is not on your
+  own domains writes from one domain no company has: that domain becomes the company's. It goes
+  in `domains`, and the page says so under Facts found in meetings as something Coppermind worked
+  out, with the note it came from. Delete that line, or take the domain out of `domains`, and it
+  is not worked out again.
+- **A domain turns up with no company named**: a company is made, named from the domain
+  (`quill-harbor.test` becomes Quill Harbor), until you rename its page. If you delete the page,
+  the domain does not make it again.
+- **A domain matches the name of the company the note names** (`xcelenergy.com` or
+  `xcel-energy.com` for Xcel Energy): it is the company's.
+
+What it will not guess. Personal mail (gmail.com, outlook.com, hotmail.com, yahoo.com, icloud.com,
+proton.me and the like, a list kept in the store) never becomes a company and is never attached
+to one. Your own domains are never a customer's. When the people from outside write from several
+domains, or the one domain they write from already belongs to another company, the new company's
+`domains` is left empty and its page says why in one line, which you can delete and which goes
+away once you fill `domains` in yourself.
+
+What you set by hand always wins: a `company` you write on a person's page, and a domain you add
+to or take off a company's page, are never overwritten. Take a domain off a company's page and
+the meetings that only its people's addresses had brought to that company stop counting as
+meetings with it; put the domain back and they count again. An explicit evidenced `organization`
+fact also gives a person their company.
 Existing reviewed notes contribute on refresh. The API also accepts evidenced prose claims from a
 reviewed note. All such claims count immediately; there is no proposed state.
 Each records the note ID, current hash, date, quotation and extraction version.
