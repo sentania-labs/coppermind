@@ -277,9 +277,7 @@ async def test_two_notes_naming_one_company_say_the_unclear_line_once_and_a_dele
     said = next(row for row in path.read_text().splitlines() if "email domain not set" in row)
     path.write_text(path.read_text().replace(said + "\n", ""))
     await reconcile_once(store)
-    await meeting(
-        store, "Third", ME, "ana.reyes@brightwater.test", account="Brightwater Holdings"
-    )
+    await meeting(store, "Third", ME, "ana.reyes@brightwater.test", account="Brightwater Holdings")
     await reconcile_once(store)
     await reconcile_once(store, full=True)
     assert lines(store, companies(store)["Brightwater Holdings"]) == []
