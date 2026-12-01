@@ -543,6 +543,19 @@ test('a summary that failed is one plain sentence on the card, the longer reason
   assert.equal(posted(f).at(-1),'/v1/notes/n1/resummarize');
 });
 
+test('a note that was too long to fill in says why on its card, and one read in part says so quietly',async()=>{
+  const why='Even with everything else left out, the model could not be given this note. Raise Most the model reads for a note on the Suggestions page in Admin.';
+  const part='This note and what goes with it come to 142,300 characters and the model reads 60,000 at once, so only the start of the note was read.';
+  const f=await review({notes:[
+    note('n1','Long call',{fill_in:{text:why,problem:true}}),
+    note('n2','Longer call',{fill_in:{text:part,problem:false}}),
+    note('n3','Ordinary call')]});
+  const line=text=>f.view.contentEl.all().find(e=>e.text===text);
+  assert.equal(line(why).cls,'coppermind-notice coppermind-problem');
+  assert.equal(line(part).cls,'coppermind-hint');
+  assert.equal(f.view.contentEl.all().filter(e=>e.text&&e.text.includes('model')).length,2);
+});
+
 test('a refused Resummarize shows the server words and the button works again',async()=>{
   const f=await review({notes:[note('n1','Acme call')],respond:(req,p)=>p.endsWith('/resummarize')?{status:422,json:{message:'Write-ups are not set up.'}}:null});
   await f.button('Resummarize').onclick();

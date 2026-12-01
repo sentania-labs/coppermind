@@ -618,3 +618,20 @@ async def test_a_refused_summary_names_the_part_and_keeps_the_answer(store, stan
     assert job.problems[0]["reason"] == "must be text"
     assert job.plain == ("The model's answer could not be used. The Summary section must be text.")
     assert job.reply == '{"summary": 42}'
+
+
+async def test_a_recording_over_the_summary_limit_says_why_in_plain_words_where_he_reviews(
+    store, standin
+):
+    context, note, job, requests = await setup_recording(store, standin, limit=60000)
+    assert job.state == "failed" and job.error_rule == "summary-input-limit"
+    # It is tried again as before, and said to the owner once the tries are used.
+    await context.tick()
+    job = context.load_job(job.id)
+    assert job.attempts == job.attempt_limit
+    assert requests == []
+    assert "is set to read 60,000 at once for a summary" in job.plain
+    assert "summary_max_input_chars" in job.plain and "write the summary yourself" in job.plain
+    assert context.review_notes.fill_in(job) == {"text": job.plain, "problem": True}
+    # The original failure and its retry on a changed limit are untouched.
+    assert "No partial transcript was sent" in job.error

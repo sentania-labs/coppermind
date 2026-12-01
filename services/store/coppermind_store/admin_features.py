@@ -162,7 +162,12 @@ class Features:
             elif job.state == "failed" and job.error_rule not in UNREACHABLE:
                 # "toolong": the AI service refused the text as more than the model takes.
                 without.append(
-                    note | {"why": "toolong" if job.error_rule == "model-too-long" else "failed"}
+                    note
+                    | {
+                        "why": "toolong"
+                        if job.error_rule in {"model-too-long", "input-limit"}
+                        else "failed"
+                    }
                 )
         return without
 
