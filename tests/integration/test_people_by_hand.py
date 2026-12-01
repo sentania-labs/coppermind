@@ -650,3 +650,34 @@ async def test_typing_in_a_page_while_it_is_renamed_keeps_the_typing(store, monk
     assert current.path == "People/Eric Murphy.md" and current.page_move is None
     assert not current.problem
     assert page(store, eric).read_text().endswith("Typed during the rename.\n")
+
+
+async def test_an_address_of_a_person_retired_through_the_api_is_not_taken_over(store):
+    dana = await person(store, "Dana Reyes", "dana@one.test")
+    sam = await person(store, "Sam Okoro", "sam@one.test")
+    current = store.entities.load().entities[dana["id"]]
+    await store.entities.change(
+        dana["id"], EntityChange(version=current.version, action="retire")
+    )
+    set_property(store, sam, "email", ["sam@one.test", "dana@one.test"])
+    await pass_and_wait(store)
+    assert record(store, sam).emails == ["sam@one.test"]
+    assert not record(store, dana).redirect
+    assert record(store, dana).emails == ["dana@one.test"]
+
+
+async def test_a_page_deleted_then_restored_and_retired_through_the_api_stays_retired(store):
+    dana = await person(store, "Dana Reyes", "dana@one.test")
+    page(store, dana).unlink()
+    await pass_and_wait(store)
+    assert record(store, dana).retired_at
+    current = record(store, dana)
+    await store.entities.change(
+        dana["id"], EntityChange(version=current.version, action="restore")
+    )
+    current = record(store, dana)
+    await store.entities.change(
+        dana["id"], EntityChange(version=current.version, action="retire")
+    )
+    await pass_and_wait(store)
+    assert record(store, dana).retired_at

@@ -509,6 +509,9 @@ class VoiceStore:
         people = data["people"]
         never = set(data.get("never", []))
         moved = people.pop(source, None)
+        if source in never:
+            people.pop(target, None)
+            never.add(target)
         if moved and moved.get("signatures") and target not in never:
             kept = people.setdefault(target, {"signatures": []}).setdefault("signatures", [])
             kept.extend(s for s in moved["signatures"] if s not in kept)

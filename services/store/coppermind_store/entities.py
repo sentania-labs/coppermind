@@ -1032,6 +1032,8 @@ class EntityService:
                         continue
                     if name.startswith("[[") and name.endswith("]]"):
                         target = by_path.get(name[2:-2].split("|", 1)[0].removesuffix(".md"))
+                        while target and target.redirect:
+                            target = ledger.entities.get(target.redirect)
                         if target and target.kind == "company" and not target.retired_at:
                             companies[target.id] = target
                             mentions[target.id] = target
@@ -1883,7 +1885,7 @@ class EntityService:
                     if len(entity.emails) < 100:
                         entity.emails = sorted({*entity.emails, address})
                         changed.add(entity.id)
-                else:
+                elif other.retired_at and other.page_deleted:
                     # That person's page is deleted, and only this page has their address.
                     self.fold(ledger, other, entity, "address")
             for address, held in entity.held.items():
@@ -2503,7 +2505,7 @@ class EntityService:
                 fact.state = "withdrawn"
                 fact.withdrawn_for = None
             elif change.action == "retire":
-                entity.retired_at = datetime.now(UTC)
+                entity.retired_at, entity.page_deleted = datetime.now(UTC), False
                 from coppermind_store.voice_store import VoiceStore
 
                 VoiceStore(self.store.context).purge({entity.id}, set())
@@ -2512,7 +2514,7 @@ class EntityService:
                     raise ValidationFailed(
                         ["merged IDs remain redirects; preview a split to separate facts"]
                     )
-                entity.retired_at = None
+                entity.retired_at, entity.page_deleted = None, False
                 # Explicit restore permits recreation of a deleted page.
                 if not safe_path(self.store.notes_root, entity.path).exists():
                     entity.generated, entity.pending = None, None
@@ -2653,7 +2655,7 @@ class EntityService:
                 if f.evidence.note_id not in note_ids and f.target not in entity_ids
             ]
             if entity.redirect in entity_ids:
-                entity.retired_at = datetime.now(UTC)
+                entity.retired_at, entity.page_deleted = datetime.now(UTC), False
                 entity.redirect = None
             entity.version += 1
         ledger.receipts = [
