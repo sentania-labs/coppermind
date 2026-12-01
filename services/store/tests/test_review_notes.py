@@ -37,6 +37,11 @@ class Memory:
         return SimpleNamespace(assignments={"enrichment": enrichment})
 
 
+def no_domains():
+    """Settings of an install whose owner has not said which email domains are theirs."""
+    return SimpleNamespace(general=SimpleNamespace(work_domains=[], personal_domains=[]))
+
+
 def build(tmp_path, *, body=OLD, baseline=OLD, mode="markdown-v1"):
     memory = Memory(tmp_path)
     memory.data["recording-writeups/" + JOB] = {
@@ -85,7 +90,7 @@ def build(tmp_path, *, body=OLD, baseline=OLD, mode="markdown-v1"):
     memory.in_review_folder = lambda path: path.startswith("Review/")
     note.path = "Review/Call.md"
     memory.store = SimpleNamespace(
-        control=SimpleNamespace(schema=default_schema),
+        control=SimpleNamespace(schema=default_schema, settings=no_domains),
         entities=SimpleNamespace(load=lambda: SimpleNamespace(entities={})),
         get_note=lambda _: asyncio.sleep(0, note),
         get_source=lambda _: asyncio.sleep(0, SimpleNamespace(projection_path="Sources/call.md")),
@@ -367,10 +372,17 @@ async def test_resummarize_fills_the_blanks_and_the_default_type(tmp_path, monke
 @pytest.mark.asyncio
 async def test_resummarize_never_overwrites_what_the_owner_typed(tmp_path, monkeypatch):
     reviewer, memory, job, note, replaced = build(tmp_path)
-    mine = {"type": "personal", "account": ["Contoso"], "tags": ["mine"], "reviewed": False}
+    mine = {
+        "type": "personal",
+        "context": "external",
+        "account": ["Contoso"],
+        "tags": ["mine"],
+        "reviewed": False,
+    }
     note.frontmatter = dict(mine)
     fake_generate(monkeypatch, answers=ANSWERS)
     await reviewer.write_again(NOTE, JOB)
+    # Not even the context, which a personal note would otherwise be given.
     assert note.frontmatter == mine
 
 
@@ -564,7 +576,7 @@ async def test_choosing_no_meeting_removes_it_and_it_stays_removed(tmp_path, nam
     schema = default_schema()
     schema.keys += [KeyDefinition(name="meeting", kind="string")]
     schema.keys += [KeyDefinition(name="calendar_event", kind="string")]
-    memory.store.control = SimpleNamespace(schema=lambda: schema)
+    memory.store.control = SimpleNamespace(schema=lambda: schema, settings=no_domains)
     memory.store.replace_note = replace
     memory.store.get_note = lambda _: asyncio.sleep(0, note)
     again = {"calendar": {"event": {"event_id": "a", "people": []}}}
@@ -653,7 +665,7 @@ async def test_undo_puts_a_filed_note_back_in_review_and_clears_the_earlier_fili
     memory.store.patch_frontmatter = patch
     memory.store.move_note = move
     memory.store.control.settings = lambda: SimpleNamespace(
-        notes=SimpleNamespace(review_folder="Review")
+        notes=SimpleNamespace(review_folder="Review"), general=no_domains().general
     )
     memory.store.control.store = SimpleNamespace(state_dir=state)
     answer = await reviewer.reopen({"id": NOTE})

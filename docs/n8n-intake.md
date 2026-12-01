@@ -135,7 +135,7 @@ Current replay behavior matters:
 
 New-install defaults suggest types `work`, `personal`, `reference`, and `journal`
 (default `reference`; any other type text is accepted and files under its own folder), and, for work notes only, contexts `internal` and `external`
-(no default: nothing writes `context` on a note any more, since an account means a customer meeting). `context` is never required, and `personal` is accepted as a context only so older notes still read. Workflow exports using `context: customer` should map
+(no default: Coppermind works it out from the people on a note's meeting and the owner's own email domains, and never gives a note a blind one). `context` is never required. Workflow exports using `context: customer` should map
 that to `external`, retaining the customer name in `account`, which is never
 required. `account` is a list of customer names. A plain
 string is read as a one-item list, so `account: Acme` and `account: [Acme]`
@@ -145,7 +145,7 @@ in the configured timezone; ingest writes the start time into `date` and never
 writes `time` or `timezone`.
 Existing installations keep their saved schema, except that a `context`, `account`,
 `date`, `time` or `timezone` definition still equal to the one earlier releases wrote is
-upgraded at startup (`context` and `account` lose their "required when" rules, `context` and `kind` lose the default they were written with, `time`
+upgraded at startup (`context` and `account` lose their "required when" rules, `context` and `kind` lose the default they were written with, `context` takes the description of the current one, `time`
 stays declared as legacy and `timezone` is dropped); a customised definition is left alone.
 
 The currently configured frontmatter schema still applies. Keep workflow

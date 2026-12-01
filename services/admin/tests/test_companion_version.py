@@ -110,7 +110,6 @@ def test_the_companion_hides_the_properties_nobody_edits_and_only_those():
     )
     assert hidden == [
         "artifacts",
-        "context",
         "id",
         "invitees",
         "kind",
@@ -123,6 +122,7 @@ def test_the_companion_hides_the_properties_nobody_edits_and_only_those():
     for shown in (
         "date",
         "type",
+        "context",
         "account",
         "tags",
         "attendees",
