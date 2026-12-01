@@ -267,26 +267,71 @@ def label(value: str) -> str:
     return html.escape(value.replace("\n", " ").replace("\r", " "), quote=False)
 
 
+# Personal mail providers. An address at one of these says nothing about where someone works,
+# so none of them ever becomes a company or is attached to one. Add to it as they turn up.
 PUBLIC_MAIL = frozenset(
     {
+        "aim.com",
         "aol.com",
+        "att.net",
+        "bellsouth.net",
+        "btinternet.com",
+        "charter.net",
+        "comcast.net",
+        "cox.net",
+        "duck.com",
         "fastmail.com",
+        "fastmail.fm",
         "gmail.com",
         "gmx.com",
+        "gmx.de",
+        "gmx.net",
         "googlemail.com",
+        "hey.com",
+        "hotmail.co.uk",
         "hotmail.com",
         "icloud.com",
+        "live.co.uk",
         "live.com",
         "mac.com",
+        "mail.com",
         "me.com",
         "msn.com",
         "outlook.com",
         "pm.me",
         "proton.me",
         "protonmail.com",
+        "rocketmail.com",
+        "sbcglobal.net",
+        "tuta.io",
+        "tutanota.com",
+        "verizon.net",
+        "web.de",
+        "yahoo.co.uk",
         "yahoo.com",
+        "ymail.com",
+        "zoho.com",
     }
 )
+# A domain fact Coppermind worked out, as against one a note's account name matched or its
+# owner typed. These are shown on the company's page, where deleting the line takes it back.
+INFERRED = "domain-inferred-v1"
+NAMED_FROM = "domain-named-v1"
+WORKED_OUT = frozenset({INFERRED, NAMED_FROM})
+# What a company's page says when Coppermind could not tell which domain is the company's.
+UNCLEAR = "email domain not set"
+# The part before these, in a name like example.co.uk, is the organisation's own label.
+SECOND_LEVEL = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
+
+
+def domain_name(domain: str) -> str:
+    """What to call a company known only by its email domain, until its owner renames it."""
+    labels = domain.split(".")
+    nested = len(labels) >= 3 and labels[-2] in SECOND_LEVEL and len(labels[-1]) == 2
+    core = labels[-3] if nested else labels[-2] if len(labels) >= 2 else domain
+    return " ".join(part.capitalize() for part in core.split("-") if part) or domain
+
+
 DOMAIN = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
 
 
@@ -452,6 +497,8 @@ def active_facts(entity: Entity, ledger: EntityLedger) -> list[Fact]:
 
 def fact_text(fact: Fact) -> str:
     value = label(fact.value)
+    if fact.predicate == "domain":
+        return f"email domain: {value}, worked out from who was there"
     return value if fact.predicate == "note" else f"{label(fact.predicate)}: {value}"
 
 
@@ -476,10 +523,18 @@ def fact_source(fact: Fact) -> str:
 
 def facts_shown(entity: Entity, ledger: EntityLedger) -> builtins.list[Fact]:
     """What a page lists under Facts found in meetings, newest first."""
+    active = active_facts(entity, ledger)
+    has_domain = any(fact.predicate == "domain" for fact in active)
     shown = [
         fact
-        for fact in active_facts(entity, ledger)
-        if fact.predicate not in BOOKKEEPING
+        for fact in active
+        if (
+            fact.predicate not in BOOKKEEPING
+            # A domain Coppermind worked out is said on the page, so it can be taken back.
+            or (fact.predicate == "domain" and fact.evidence.extraction_version in WORKED_OUT)
+        )
+        # Once the company has a domain there is nothing left unclear to say.
+        and not (fact.predicate == UNCLEAR and has_domain)
         # A person's company is already a property at the top of their page.
         and not (
             fact.predicate == "organization"
@@ -958,9 +1013,111 @@ class EntityService:
             if known.kind == "company":
                 for name in {known.name.casefold(), *(a.casefold() for a in known.aliases)}:
                     by_company.setdefault(name, []).append(known)
+        # The owner's own domains are never a customer's. Until they are set, nothing is
+        # worked out from who was in a note: every meeting would look like two companies.
+        general = self.store.control.settings().general
+        own = {
+            str(domain).lower()
+            for key in ("work_domains", "personal_domains")
+            for domain in getattr(general, key, None) or []
+        }
+
+        def stands(fact: Fact) -> bool:
+            """Whether a domain fact still holds: its note, if it has one, still says so."""
+            held = notes.get(fact.evidence.note_id or "")
+            return fact.state == "confirmed" and (
+                not fact.evidence.note_id
+                or (held is not None and held.content_hash == fact.evidence.note_hash)
+            )
+
+        def settled(company: Entity, domain: str | None = None) -> bool:
+            """Whether a company's domain is already known, or its owner has said what it is
+            not: either way there is nothing left for Coppermind to work out."""
+            return any(
+                fact.predicate == "domain"
+                and (domain is None or fact.value == domain)
+                and (stands(fact) or (fact.state == "withdrawn" and fact.withdrawn_for is None))
+                for fact in company.facts
+            )
+
+        # Which live companies each domain belongs to, and the domains of companies whose
+        # page was deleted: those stay deleted, so their domain never makes them again.
+        owners: dict[str, set[str]] = {}
+        gone: set[str] = set()
+        for known in ledger.entities.values():
+            if known.kind != "company" or known.redirect:
+                continue
+            for fact in known.facts:
+                if fact.predicate == "domain" and stands(fact):
+                    if known.retired_at:
+                        gone.add(fact.value)
+                    else:
+                        owners.setdefault(fact.value, set()).add(known.id)
+
+        def give_domain(
+            note: NoteRef, company: Entity, domain: str, version: str, quote: str
+        ) -> None:
+            identity = digest([note.id, note.content_hash, company.id, domain, version])
+            if settled(company, domain) or any(f.id == identity for f in company.facts):
+                return
+            company.facts.append(
+                Fact(
+                    id=identity,
+                    predicate="domain",
+                    value=domain,
+                    state="confirmed",
+                    origin="metadata",
+                    created_at=datetime.now(UTC),
+                    evidence=Evidence(
+                        note_id=note.id,
+                        note_hash=note.content_hash,
+                        path=note.path,
+                        date=str(note.frontmatter.get("date", "")),
+                        quote=quote,
+                        extraction_version=version,
+                    ),
+                )
+            )
+            company.version += 1
+            owners.setdefault(domain, set()).add(company.id)
+
+        def say_unclear(note: NoteRef, company: Entity, why: str) -> None:
+            identity = digest([note.id, note.content_hash, company.id, "domain-unclear-v1"])
+            if any(
+                f.id == identity
+                # A line its owner deleted is not said again, even after the note changes.
+                or (
+                    f.predicate == UNCLEAR
+                    and f.evidence.note_id == note.id
+                    and f.state == "withdrawn"
+                    and f.withdrawn_for is None
+                )
+                for f in company.facts
+            ):
+                return
+            company.facts.append(
+                Fact(
+                    id=identity,
+                    predicate=UNCLEAR,
+                    value=why,
+                    state="confirmed",
+                    origin="metadata",
+                    created_at=datetime.now(UTC),
+                    evidence=Evidence(
+                        note_id=note.id,
+                        note_hash=note.content_hash,
+                        path=note.path,
+                        date=str(note.frontmatter.get("date", "")),
+                        extraction_version="domain-unclear-v1",
+                    ),
+                )
+            )
+            company.version += 1
+
         for note in notes.values():
             mentions: dict[str, Entity] = {}
             attendees: dict[str, Entity] = {}
+
             for key, values in note.frontmatter.items():
                 if not isinstance(values, list):
                     continue
@@ -1028,6 +1185,47 @@ class EntityService:
                         continue
                     companies[company.id] = company
                     mentions[company.id] = company
+            # The companies the note names, as against the ones its people's addresses bring.
+            named = dict(companies)
+            # Where the people who are not the owner's own write from, personal mail aside.
+            outside: dict[str, builtins.list[str]] = {}
+            for person in attendees.values():
+                for address in person.emails:
+                    domain = address.rpartition("@")[2].lower()
+                    if domain not in own and domain not in PUBLIC_MAIL:
+                        outside.setdefault(domain, []).append(address)
+            if own and not named:
+                # A domain nobody has yet, in a note that names no company: a company named
+                # from the domain, until its owner renames the page.
+                for domain in sorted(outside):
+                    if owners.get(domain) or domain in gone or not DOMAIN.fullmatch(domain):
+                        continue
+                    name = domain_name(domain)
+                    known_as = {
+                        self.resolved(ledger, match)
+                        for match in by_company.get(name.casefold(), [])
+                    }
+                    live = [m for m in known_as if m and not m.retired_at and not m.redirect]
+                    if len(live) > 1 or (known_as and not live):
+                        continue  # Two it could be, or one its owner deleted: not guessed.
+                    if live:
+                        company = live[0]
+                    elif digest(["company", name, note.id]) in ledger.suppressed:
+                        continue
+                    else:
+                        company = self.make(
+                            ledger, EntityInput(kind="company", name=name), automatic=True
+                        )
+                        by_company.setdefault(name.casefold(), []).append(company)
+                    give_domain(note, company, domain, NAMED_FROM, outside[domain][0])
+            # Everyone at a company's domain belongs to that company in any note, whether
+            # or not the note names it.
+            for domain in sorted(outside):
+                holders = owners.get(domain, set())
+                if len(holders) == 1:
+                    company = ledger.entities[next(iter(holders))]
+                    companies[company.id] = company
+                    mentions[company.id] = company
             for person in attendees.values():
                 for company in companies.values():
                     for subject, other, predicate in (
@@ -1064,7 +1262,7 @@ class EntityService:
                 for person in attendees.values():
                     for address in person.emails:
                         domain = address.rpartition("@")[2].lower()
-                        if not domain_belongs(domain, company):
+                        if domain in own or not domain_belongs(domain, company):
                             continue
                         identity = digest(
                             [note.id, note.content_hash, company.id, domain, "domain-v1"]
@@ -1107,6 +1305,41 @@ class EntityService:
                             )
                         )
                         company.version += 1
+                        owners.setdefault(domain, set()).add(company.id)
+            # A company the note names whose domain is not known yet, and everyone from
+            # outside writing from one domain nobody has: that domain is the company's.
+            # Anything less clear is left unset and said on the company's page.
+            fresh = [company for company in named.values() if not settled(company)]
+            if own and len(fresh) == 1 and outside:
+                company = fresh[0]
+                unowned = sorted(
+                    d
+                    for d in outside
+                    if not owners.get(d) and d not in gone and DOMAIN.fullmatch(d)
+                )
+                taken = sorted(d for d in outside if owners.get(d, set()) - {company.id})
+                if len(unowned) == 1 and not taken:
+                    give_domain(note, company, unowned[0], INFERRED, outside[unowned[0]][0])
+                elif len(unowned) > 1 or (unowned and taken):
+                    say_unclear(
+                        note,
+                        company,
+                        "people from "
+                        + " and ".join(sorted({*unowned, *taken}))
+                        + " were at this meeting, so Coppermind did not pick one. "
+                        "Add the right one to domains at the top of this page.",
+                    )
+                elif taken and not unowned:
+                    theirs = sorted(
+                        ledger.entities[i].name for d in taken for i in owners[d] if i != company.id
+                    )
+                    say_unclear(
+                        note,
+                        company,
+                        f"{' and '.join(taken)} already belongs to {' and '.join(theirs)}, so it "
+                        "was not given to this company too. Change domains on either page if "
+                        "that is wrong.",
+                    )
             for entity in mentions.values():
                 identity = digest([note.id, note.content_hash, entity.id, "metadata-v1"])
                 if recorded(entity, identity, note, "metadata-v1", "mentioned", note.title):
