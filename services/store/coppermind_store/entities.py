@@ -1094,7 +1094,7 @@ class EntityService:
                         (f.state == "withdrawn" and f.withdrawn_for is None)
                         or (
                             f.state == "confirmed"
-                            and (current := notes.get(f.evidence.note_id)) is not None
+                            and (current := notes.get(f.evidence.note_id or "")) is not None
                             and current.content_hash == f.evidence.note_hash
                         )
                     )
