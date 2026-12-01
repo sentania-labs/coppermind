@@ -1544,7 +1544,11 @@ class Recordings:
             # The note arrives filled in: what the owner gave with the recording stays, and
             # the write-up's answers go into everything else.
             wrote = filled_in.fill(
-                self.context, frontmatter, filled_in.answers(self.context, writeup), {}
+                self.context,
+                frontmatter,
+                filled_in.answers(self.context, writeup),
+                {},
+                filled_in.event_of(writeup),
             )
             frontmatter = {**frontmatter, **wrote}
             body = await self.with_references(job, writeup, body)

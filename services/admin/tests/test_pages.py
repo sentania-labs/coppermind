@@ -48,6 +48,7 @@ PAGES = [
     ("/admin/storage", "Storage"),
     ("/admin/storage/files", "Files beside your notes"),
     ("/admin/settings/timezone", "Time zone"),
+    ("/admin/settings/domains", "Your email domains"),
     ("/admin/settings/signin", "Password and signing in"),
     ("/admin/settings/folders", "Folders"),
     ("/admin/settings/properties", "Note properties"),

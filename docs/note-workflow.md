@@ -14,7 +14,7 @@ writes the answers straight into it: `type` (`work` or `personal`), `account` (a
 heard, known or new; an account means a customer meeting, so the type is `work` unless the
 write-up said otherwise), `tags` (listed ones by their own spelling, new ones accepted unless
 tags are closed), `attendees` (the people whose voices were recognised and the people on the
-invitation of the meeting it matched) and the meeting itself. Each answer goes in only where
+invitation of the meeting it matched) the meeting itself, and `context` (worked out from who is there; see "Context" below). Each answer goes in only where
 you have not put something of your own: a blank, a value every note starts with (the default
 `type`), or a value Coppermind itself filled that you have not changed since. Coppermind keeps
 that last record in its own state, and nothing in the note or the companion shows it.
@@ -112,6 +112,33 @@ naming both dates. Saving `date` from the Obsidian plugin removes the legacy `ti
 Neither `context` nor `account` holds a note back: a reviewed note with no context, or
 with `context: external` and no account, files all the same. A reference note that
 applies to several customers lists them all, and a note found by any one of them.
+
+### Context
+
+`context` says whether a note is `internal`, `external` or `personal`. Coppermind fills it
+in when it writes a recording's note, when the note is written up again, and when the owner
+picks a different meeting, from who is there. It looks at the email address of everyone
+on the matched meeting's invitation, and of every attendee the note lists who is a known
+person with an address, and compares each with the owner's own domains: the work domains
+and the personal domains in Admin, under Advanced, "Your email domains".
+
+| Who is there | Context |
+|---|---|
+| anyone outside the owner's domains | `external` |
+| everyone on the work domains, or on work and personal domains together | `internal` |
+| only on the personal domains | `personal` |
+| the note's type is `personal` | `personal`, whoever is there |
+| nobody with an address, or no domains set | nothing is written: the note keeps what it says, or has none |
+
+An account does not decide it: a customer note without an invitation to read has no
+context until the owner sets one, and `external` with no account is a normal note. A person
+with several addresses counts on the owner's side when any of them is on the owner's
+domains. Calendar rooms are ignored. The owner's own value is never overwritten: Coppermind
+refreshes only a context it wrote itself and the owner has not changed or cleared. Notes
+Coppermind wrote while it wrote no context get one once, as soon as the owner has saved
+their domains, and nothing else in them changes. A note that fails for a reason that may pass
+later, such as the calendar not being ready, is tried again every few minutes, a handful of
+times, before the pass ends.
 
 Marking a note reviewed always files it. Once the file has stopped changing, the note
 moves to `{type}/YYYY/YYYY-MM/` by its day alone. A name already taken in that folder is

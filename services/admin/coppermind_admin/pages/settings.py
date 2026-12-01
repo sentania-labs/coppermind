@@ -15,7 +15,7 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from coppermind.schema import KEY_NAME_PATTERN, FrontmatterSchema, KeyDefinition
-from coppermind.settings import Wiring
+from coppermind.settings import Wiring, clean_domains
 from coppermind.statefiles import RevisionConflict, StateStore
 from coppermind.store_protocol import StoreError
 from coppermind_admin import ui
@@ -378,6 +378,87 @@ catch(e){}</script>"""
         # Sending it back with the zone it already knew means there is no reload.
         known = form.get("browser", "")
         return ctx.go(ui.url("/admin/settings/timezone", browser=known, nb="" if known else "1"))
+
+    # -- your own email domains ----------------------------------------------------------
+
+    def domains_body(ctx: Ctx, work: str, personal: str, errors: dict[str, str]) -> str:
+        form = f"""<form method="post" action="/admin/settings/domains">
+{
+            ui.text_input(
+                "work",
+                "Work domains",
+                work,
+                hint="The email domains of your work, separated by commas.",
+                error=errors.get("work", ""),
+                placeholder="example.com",
+            )
+        }
+{
+            ui.text_input(
+                "personal",
+                "Personal domains",
+                personal,
+                hint="The email domains you use for yourself, separated by commas.",
+                error=errors.get("personal", ""),
+                placeholder="example.net",
+            )
+        }
+<div class="actions">{ui.submit("Save")}</div></form>"""
+        return f"""{
+            ui.head(
+                "Your email domains",
+                "Coppermind sets a note's context from who was invited or attended: everyone "
+                "on your work domains is internal, anyone outside them is external, and only "
+                "your personal domains is personal. You can change it on any note.",
+                ("/admin/advanced", "Advanced"),
+            )
+        }
+<div class="stack">{ctx.flash()}{ui.card(form)}</div>"""
+
+    @routes.get("/admin/settings/domains", include_in_schema=False)
+    async def domains(request: Request) -> Response:
+        ctx = Ctx(request, wiring)
+        general = ctx.settings().general
+        work, personal = ", ".join(general.work_domains), ", ".join(general.personal_domains)
+        body = domains_body(ctx, work, personal, {})
+        return await ctx.page("Your email domains", body, "settings")
+
+    @routes.post("/admin/settings/domains", include_in_schema=False)
+    async def domains_save(request: Request) -> Response:
+        ctx = Ctx(request, wiring)
+        form = await ctx.form()
+        sent = {name: form.get(name, "") for name in ("work", "personal")}
+        errors: dict[str, str] = {}
+        lists: dict[str, list[str]] = {}
+        for name, text in sent.items():
+            try:
+                lists[name] = clean_domains([part for part in re.split(r"[\s,;]+", text) if part])
+            except ValueError:
+                errors[name] = "Use domain names like example.com, separated by commas."
+        if errors:
+            return await ctx.page(
+                "Your email domains",
+                domains_body(ctx, sent["work"], sent["personal"], errors),
+                "settings",
+                status=422,
+            )
+
+        def change(doc: dict[str, Any]) -> None:
+            general = doc.setdefault("general", {})
+            general["work_domains"] = lists["work"]
+            general["personal_domains"] = lists["personal"]
+
+        try:
+            ctx.save_settings(change)
+        except (ValueError, RevisionConflict) as error:
+            ctx.say("bad", not_saved(error, "Your domains could not be saved. Try again."))
+            return ctx.go("/admin/settings/domains")
+        ctx.say(
+            "ok",
+            "Your email domains are saved. Notes written from now on use them; notes that "
+            "already have a context keep it.",
+        )
+        return ctx.go("/admin/settings/domains")
 
     # -- password and signing in ---------------------------------------------------------
 

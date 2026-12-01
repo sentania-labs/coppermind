@@ -540,6 +540,7 @@ class ReviewNotes:
             note.frontmatter,
             filled_in.answers(context, written),
             filled_in.recorded(context, note.id),
+            filled_in.event_of(written),
         )
         if not changes:
             return note
@@ -650,15 +651,17 @@ class ReviewNotes:
             context, {"voice_map": saved.get("voice_map", {}), "calendar": {"event": event}}
         )
         changes: dict[str, Any] = {field: event_id}
-        if found:
-            changes.update(
-                filled_in.fill(
-                    context,
-                    note.frontmatter,
-                    {attendees: found},
-                    filled_in.recorded(context, note_id),
-                )
+        # The attendees and the context follow the meeting now chosen, wherever the owner has
+        # not put their own.
+        changes.update(
+            filled_in.fill(
+                context,
+                note.frontmatter,
+                {attendees: found} if found else {},
+                filled_in.recorded(context, note_id),
+                event,
             )
+        )
         await context.store.patch_frontmatter(
             note_id, PatchFrontmatter(set=changes), if_match=note.content_hash
         )
