@@ -1085,12 +1085,19 @@ class EntityService:
             identity = digest([note.id, note.content_hash, company.id, "domain-unclear-v1"])
             if any(
                 f.id == identity
-                # A line its owner deleted is not said again, even after the note changes.
+                # One line per company and reason, whichever note says it; a line its owner
+                # deleted is not said again by any note.
                 or (
                     f.predicate == UNCLEAR
-                    and f.evidence.note_id == note.id
-                    and f.state == "withdrawn"
-                    and f.withdrawn_for is None
+                    and f.value == why
+                    and (
+                        (f.state == "withdrawn" and f.withdrawn_for is None)
+                        or (
+                            f.state == "confirmed"
+                            and (current := notes.get(f.evidence.note_id)) is not None
+                            and current.content_hash == f.evidence.note_hash
+                        )
+                    )
                 )
                 for f in company.facts
             ):

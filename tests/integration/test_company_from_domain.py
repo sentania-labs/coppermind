@@ -260,3 +260,26 @@ async def test_a_second_company_named_on_a_domain_another_has_is_left_unset(stor
     await reconcile_once(store)
     await reconcile_once(store, full=True)
     assert lines(store, companies(store)["Brightwater Holdings"]) == []
+
+
+async def test_two_notes_naming_one_company_say_the_unclear_line_once_and_a_deletion_sticks(store):
+    my_domains(store)
+    await meeting(store, "Kickoff", ME, "jo.lind@brightwater.test", account="Brightwater Utilities")
+    await reconcile_once(store)
+    await meeting(store, "Other", ME, "sam.okoro@brightwater.test", account="Brightwater Holdings")
+    await meeting(
+        store, "Other again", ME, "kit.vale@brightwater.test", account="Brightwater Holdings"
+    )
+    await reconcile_once(store)
+    holdings = companies(store)["Brightwater Holdings"]
+    assert len(lines(store, holdings)) == 1
+    path = page(store, {"id": holdings.id})
+    said = next(row for row in path.read_text().splitlines() if "email domain not set" in row)
+    path.write_text(path.read_text().replace(said + "\n", ""))
+    await reconcile_once(store)
+    await meeting(
+        store, "Third", ME, "ana.reyes@brightwater.test", account="Brightwater Holdings"
+    )
+    await reconcile_once(store)
+    await reconcile_once(store, full=True)
+    assert lines(store, companies(store)["Brightwater Holdings"]) == []
